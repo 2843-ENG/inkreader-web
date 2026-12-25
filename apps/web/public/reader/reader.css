@@ -209,3 +209,7 @@ html, body {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+
+/* 隐藏阅读器内部原生滚动条 */
+* { scrollbar-width: none; -ms-overflow-style: none; }
+*::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }

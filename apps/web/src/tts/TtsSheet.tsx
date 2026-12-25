@@ -76,13 +76,11 @@ export const TtsSheet: React.FC<Props> = ({
         </button>
       </div>
 
-      {(state.detached || !state.active) && (
+      {state.detached && (
         <div className="ra-detached-actions">
-          {state.detached && (
-            <button className="ra-text-link" onClick={onFollow}>
-              回到朗读位置
-            </button>
-          )}
+          <button className="ra-text-link" onClick={onFollow}>
+            回到朗读位置
+          </button>
           <button className="ra-text-link" onClick={onStartFromView}>
             从本页开始读
           </button>
@@ -121,10 +119,7 @@ export const TtsSheet: React.FC<Props> = ({
       </div>
 
       <div className="ra-switch-row">
-        <div>
-          <div className="ra-switch-title">手动翻页时暂停朗读</div>
-          <div className="ra-switch-sub">回顾前文时不打扰，翻回朗读页可继续</div>
-        </div>
+        <div className="ra-switch-title">手动翻页时暂停朗读</div>
         <InkSwitch
           checked={prefs.pauseOnManualTurn}
           onChange={(v) => onChangePrefs({ pauseOnManualTurn: v })}
