@@ -108,4 +108,30 @@ export class SettingsController {
     });
     return next;
   }
+
+  // TTS 仅保存引擎参数与朗读偏好（JSON 配置），音频合成与播放完全在浏览器端完成
+  @Get('tts')
+  async getTts() {
+    const row = await this.prisma.setting.findUnique({ where: { key: 'tts' } });
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value);
+    } catch {
+      return null;
+    }
+  }
+
+  @Put('tts')
+  async saveTts(@Body() body: Record<string, any>) {
+    const value = JSON.stringify(body && typeof body === 'object' ? body : {});
+    if (value.length > 4 * 1024 * 1024) {
+      throw new BadRequestException('TTS 配置过大');
+    }
+    await this.prisma.setting.upsert({
+      where: { key: 'tts' },
+      create: { key: 'tts', value },
+      update: { value },
+    });
+    return { ok: true };
+  }
 }

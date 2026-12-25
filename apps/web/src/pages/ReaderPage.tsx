@@ -7,6 +7,7 @@ import {
   List,
   Settings2,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { api, postJson, putJson } from '../api';
 import {
@@ -19,8 +20,27 @@ import {
   TocItem,
   TxtPayload,
 } from '../types';
+import {
+  ChapterLoadResult,
+  ReadAloudPlayer,
+  ReadAloudState,
+  ReaderTtsBridge,
+  ViewStart,
+  getSystemVoices,
+} from '../tts/player';
+import {
+  DEFAULT_TTS_PREFS,
+  ReadAloudPreferences,
+  SYSTEM_ENGINE_ID,
+  TtsEngine,
+  TtsVoice,
+} from '../tts/types';
+import { fetchProviderVoices, staticVoicesFor } from '../tts/providers';
+import { TtsSheet } from '../tts/TtsSheet';
+import { ReadAloudBar } from '../tts/ReadAloudBar';
+import { EngineManagerModal } from '../tts/EngineManagerModal';
 
-type Panel = 'none' | 'toc' | 'bookmarks' | 'settings';
+type Panel = 'none' | 'toc' | 'bookmarks' | 'settings' | 'tts';
 
 interface ProgressUi {
   percent: number;
@@ -50,6 +70,30 @@ export default function ReaderPage() {
     const saved = Number(localStorage.getItem('ink_brightness') || '1');
     return Number.isFinite(saved) && saved >= 0.3 && saved <= 1 ? saved : 1;
   });
+
+  // TTS（纯浏览器端合成与播放）
+  const [ttsEngines, setTtsEngines] = useState<TtsEngine[]>([]);
+  const [ttsPrefs, setTtsPrefs] = useState<ReadAloudPreferences>(DEFAULT_TTS_PREFS);
+  const [ttsState, setTtsState] = useState<ReadAloudState>({
+    active: false, playing: false, paused: false, synthesizing: false, buffered: 0,
+    currentSegment: 0, totalSegments: 0, currentText: '', title: '', error: null, detached: false,
+  });
+  const [ttsCfgLoaded, setTtsCfgLoaded] = useState(false);
+  const [engineModalOpen, setEngineModalOpen] = useState(false);
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [providerVoices, setProviderVoices] = useState<TtsVoice[]>([]);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+
+  const playerRef = useRef<ReadAloudPlayer | null>(null);
+  const reqCounterRef = useRef(1);
+  const pendingChaptersRef = useRef(new Map<string, (r: ChapterLoadResult) => void>());
+  const pendingViewStartRef = useRef(new Map<string, (v: ViewStart | null) => void>());
+  const pendingAnchorsRef = useRef(new Map<string, (ok: boolean) => void>());
+  const ttsEnginesRef = useRef(ttsEngines);
+  const ttsPrefsRef = useRef(ttsPrefs);
+  const ttsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  ttsEnginesRef.current = ttsEngines;
+  ttsPrefsRef.current = ttsPrefs;
 
   const settingsRef = useRef(settings);
   const bookRef = useRef<Book | null>(null);
@@ -285,11 +329,253 @@ export default function ReaderPage() {
         case 'key':
           handleKeyAction(data.payload?.key);
           break;
+        case 'onViewChanged':
+          playerRef.current?.onViewChanged();
+          break;
+        case 'onViewStart': {
+          try {
+            const o = JSON.parse(data.payload || '{}');
+            const cb = pendingViewStartRef.current.get(o.id);
+            if (cb) {
+              pendingViewStartRef.current.delete(o.id);
+              cb(o.ok ? { chapterIndex: Number(o.chapterIndex) || 0, unitIndex: Number(o.unitIndex) || 0, title: o.title || '' } : null);
+            }
+          } catch {
+            // ignore
+          }
+          break;
+        }
+        case 'onChapterUnits': {
+          try {
+            const o = JSON.parse(data.payload || '{}');
+            const cb = pendingChaptersRef.current.get(o.id);
+            if (cb) {
+              pendingChaptersRef.current.delete(o.id);
+              if (o.ok) {
+                cb({
+                  kind: 'ok',
+                  chapterIndex: Number(o.chapterIndex) || 0,
+                  title: o.title || '',
+                  units: Array.isArray(o.units) ? o.units : [],
+                });
+              } else if (o.end) {
+                cb({ kind: 'end' });
+              } else {
+                cb({ kind: 'fail', reason: o.error || 'error' });
+              }
+            }
+          } catch {
+            // ignore
+          }
+          break;
+        }
+        case 'onAnchorShown': {
+          try {
+            const o = JSON.parse(data.payload || '{}');
+            const cb = pendingAnchorsRef.current.get(o.id);
+            if (cb) {
+              pendingAnchorsRef.current.delete(o.id);
+              cb(!!o.ok);
+            }
+          } catch {
+            // ignore
+          }
+          break;
+        }
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   });
+
+  /* ================= TTS 播放器与配置 ================= */
+
+  // 创建/释放播放器（与当前书籍绑定）
+  useEffect(() => {
+    const nextReqId = (prefix: string) => `${prefix}_${Date.now()}_${reqCounterRef.current++}`;
+
+    const callInk = (fn: string, ...args: any[]) => {
+      try {
+        const R = getInkReader();
+        if (R && typeof R[fn] === 'function') R[fn](...args);
+      } catch {
+        // ignore
+      }
+    };
+
+    const host: ReaderTtsBridge = {
+      requestViewStart: () =>
+        new Promise<ViewStart | null>((resolve) => {
+          const id = nextReqId('vs');
+          let settled = false;
+          const finish = (v: ViewStart | null) => {
+            if (settled) return;
+            settled = true;
+            pendingViewStartRef.current.delete(id);
+            resolve(v);
+          };
+          pendingViewStartRef.current.set(id, finish);
+          setTimeout(() => finish(null), 10000);
+          callInk('requestViewStart', id);
+        }),
+      loadChapter: (chapterIndex: number) =>
+        new Promise<ChapterLoadResult>((resolve) => {
+          const id = nextReqId('ch');
+          let settled = false;
+          const finish = (r: ChapterLoadResult) => {
+            if (settled) return;
+            settled = true;
+            pendingChaptersRef.current.delete(id);
+            resolve(r);
+          };
+          pendingChaptersRef.current.set(id, finish);
+          setTimeout(() => finish({ kind: 'fail', reason: '章节加载超时' }), 15000);
+          callInk('requestChapterUnits', id, chapterIndex);
+        }),
+      ensureAnchorVisible: (anchor: string) =>
+        new Promise<boolean>((resolve) => {
+          const id = nextReqId('ev');
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            pendingAnchorsRef.current.delete(id);
+            resolve(ok);
+          };
+          pendingAnchorsRef.current.set(id, finish);
+          setTimeout(() => finish(false), 10000);
+          callInk('ensureAnchorVisible', id, anchor);
+        }),
+      isAnchorVisible: (anchor: string) =>
+        new Promise<boolean>((resolve) => {
+          const id = nextReqId('iv');
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            pendingAnchorsRef.current.delete(id);
+            resolve(ok);
+          };
+          pendingAnchorsRef.current.set(id, finish);
+          setTimeout(() => finish(false), 5000);
+          callInk('requestIsAnchorVisible', id, anchor);
+        }),
+      setHighlight: (anchor: string | null, text?: string) => {
+        callInk(anchor ? 'setSpeakingAnchor' : 'clearSpeakingAnchor', ...(anchor ? [anchor, text || ''] : []));
+      },
+    };
+
+    const player = new ReadAloudPlayer(host, ttsEnginesRef.current, ttsPrefsRef.current, (msg) => showToast(msg));
+    playerRef.current = player;
+    const unsub = player.subscribe(setTtsState);
+
+    return () => {
+      unsub();
+      player.release();
+      if (playerRef.current === player) playerRef.current = null;
+      pendingChaptersRef.current.clear();
+      pendingViewStartRef.current.clear();
+      pendingAnchorsRef.current.clear();
+    };
+  }, [bookId, getInkReader, showToast]);
+
+  // 读取 TTS 引擎配置与朗读偏好（存服务端 settings 表，localStorage 做兜底）
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let saved: any = null;
+      try {
+        saved = await api('/api/settings/tts');
+      } catch {
+        // fallback to local
+      }
+      if (!saved) {
+        try {
+          const raw = localStorage.getItem('ink_tts_cfg');
+          if (raw) saved = JSON.parse(raw);
+        } catch {
+          // ignore
+        }
+      }
+      if (cancelled) return;
+      if (saved && typeof saved === 'object') {
+        const engs = Array.isArray(saved.engines)
+          ? saved.engines.filter((e: any) => e && e.id && e.provider && e.provider !== SYSTEM_ENGINE_ID)
+          : [];
+        setTtsEngines(engs);
+        setTtsPrefs({ ...DEFAULT_TTS_PREFS, ...(saved.prefs || {}) });
+      }
+      setTtsCfgLoaded(true);
+    })();
+    getSystemVoices().then(setSystemVoices);
+  }, []);
+
+  // 同步配置给播放器并持久化
+  useEffect(() => {
+    if (!ttsCfgLoaded) return;
+    playerRef.current?.updateConfig(ttsEngines, ttsPrefs);
+    localStorage.setItem('ink_tts_cfg', JSON.stringify({ engines: ttsEngines, prefs: ttsPrefs }));
+    if (ttsSaveTimerRef.current) clearTimeout(ttsSaveTimerRef.current);
+    ttsSaveTimerRef.current = setTimeout(() => {
+      putJson('/api/settings/tts', { engines: ttsEngines, prefs: ttsPrefs }).catch(() => undefined);
+    }, 400);
+  }, [ttsEngines, ttsPrefs, ttsCfgLoaded]);
+
+  // 当前云端引擎的音色列表（预设或远端拉取）
+  useEffect(() => {
+    const eng = ttsEngines.find((e) => e.id === ttsPrefs.engineId);
+    if (!eng || ttsPrefs.engineId === SYSTEM_ENGINE_ID) {
+      setProviderVoices([]);
+      return;
+    }
+    setProviderVoices(staticVoicesFor(eng.provider));
+    let cancelled = false;
+    if (eng.provider === 'fish_audio' || eng.provider === 'breeze_tts') {
+      fetchProviderVoices(eng)
+        .then((list) => { if (!cancelled && list.length) setProviderVoices(list); })
+        .catch(() => undefined);
+    }
+    return () => { cancelled = true; };
+  }, [ttsEngines, ttsPrefs.engineId]);
+
+  const handleTtsPrefsChange = (patch: Partial<ReadAloudPreferences>) => {
+    setTtsPrefs((prev) => ({ ...prev, ...patch }));
+  };
+
+  const refreshProviderVoices = async () => {
+    const eng = ttsEngines.find((e) => e.id === ttsPrefs.engineId);
+    if (!eng) return;
+    setLoadingVoices(true);
+    try {
+      const list = await fetchProviderVoices(eng);
+      setProviderVoices(list);
+      if (!list.length) showToast('该引擎无远端音色列表，可直接输入音色 ID');
+      else showToast(`已获取 ${list.length} 个音色`);
+    } catch {
+      showToast('获取音色失败');
+    } finally {
+      setLoadingVoices(false);
+    }
+  };
+
+  const handleSaveEngine = (engine: TtsEngine) => {
+    const isNew = !ttsEnginesRef.current.some((e) => e.id === engine.id);
+    setTtsEngines((prev) => {
+      const exists = prev.some((e) => e.id === engine.id);
+      return exists ? prev.map((e) => (e.id === engine.id ? engine : e)) : [...prev, engine];
+    });
+    if (isNew) {
+      // 新增引擎自动选中，方便直接开始朗读
+      setTtsPrefs((p) => ({ ...p, engineId: engine.id, voiceId: engine.voiceId || '' }));
+    }
+  };
+
+  const handleDeleteEngine = (id: string) => {
+    setTtsEngines((prev) => prev.filter((e) => e.id !== id));
+    if (ttsPrefs.engineId === id) {
+      handleTtsPrefsChange({ engineId: SYSTEM_ENGINE_ID, voiceId: '' });
+    }
+  };
 
   const draggingSliderRef = useRef(false);
 
@@ -410,6 +696,7 @@ export default function ReaderPage() {
   };
 
   const goBack = () => {
+    playerRef.current?.stop();
     flushProgress(false);
     navigate('/');
   };
@@ -521,9 +808,42 @@ export default function ReaderPage() {
         </div>
       )}
 
+      {/* 常驻朗读控制条（菜单收起时显示） */}
+      {!menuVisible && ttsState.active && (
+        <ReadAloudBar
+          state={ttsState}
+          engineName={
+            ttsEngines.find((e) => e.id === ttsPrefs.engineId)?.name || '系统语音'
+          }
+          onTogglePlay={() => playerRef.current?.togglePlayPause()}
+          onPrev={() => playerRef.current?.prev()}
+          onNext={() => playerRef.current?.next()}
+          onStop={() => playerRef.current?.stop()}
+          onFollow={() => playerRef.current?.followCurrent()}
+          onOpenPanel={() => openPanel('tts')}
+        />
+      )}
+
       {/* 底部菜单 */}
       <div className={`reader-bottombar ${menuVisible ? 'visible' : ''}`} onClick={(e) => e.stopPropagation()}>
-        {panel === 'settings' ? (
+        {panel === 'tts' ? (
+          <TtsSheet
+            engines={ttsEngines}
+            prefs={ttsPrefs}
+            state={ttsState}
+            systemVoices={systemVoices}
+            providerVoices={providerVoices}
+            loadingVoices={loadingVoices}
+            onChangePrefs={handleTtsPrefsChange}
+            onStartFromView={() => {
+              void playerRef.current?.startFromView();
+            }}
+            onTogglePlay={() => playerRef.current?.togglePlayPause()}
+            onStop={() => playerRef.current?.stop()}
+            onRefreshVoices={refreshProviderVoices}
+            onOpenEngineManager={() => setEngineModalOpen(true)}
+          />
+        ) : panel === 'settings' ? (
           <div className="settings-sheet">
             <div className="sheet-row">
               <span className="sheet-label">纸张</span>
@@ -654,7 +974,7 @@ export default function ReaderPage() {
         )}
 
         <div className="reader-actions-row">
-          <button className={`reader-action ${panel === 'toc' || panel === 'bookmarks' ? 'active' : ''}`} onClick={() => openPanel('toc')}>
+          <button className={`reader-action ${panel === 'toc' ? 'active' : ''}`} onClick={() => openPanel('toc')}>
             <List size={20} />
             <span>目录</span>
           </button>
@@ -662,12 +982,26 @@ export default function ReaderPage() {
             <BookmarkIcon size={20} />
             <span>书签</span>
           </button>
+          <button className={`reader-action ${panel === 'tts' || ttsState.active ? 'active' : ''}`} onClick={() => openPanel('tts')}>
+            <Volume2 size={20} />
+            <span>朗读</span>
+          </button>
           <button className={`reader-action ${panel === 'settings' ? 'active' : ''}`} onClick={() => openPanel('settings')}>
             <Settings2 size={20} />
             <span>设置</span>
           </button>
         </div>
       </div>
+
+      {/* 朗读引擎管理弹窗 */}
+      {engineModalOpen && (
+        <EngineManagerModal
+          engines={ttsEngines}
+          onSave={handleSaveEngine}
+          onDelete={handleDeleteEngine}
+          onClose={() => setEngineModalOpen(false)}
+        />
+      )}
 
       {/* Toast 提示 */}
       {toast && <div className="ink-toast">{toast}</div>}

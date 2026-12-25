@@ -38,6 +38,9 @@
     onEdge: function (where) { emit('onEdge', where); },
     onError: function (msg) { emit('onError', msg); },
     onViewChanged: function () { emit('onViewChanged'); },
+    onChapterUnits: function (json) { emit('onChapterUnits', json); },
+    onViewStart: function (json) { emit('onViewStart', json); },
+    onAnchorShown: function (json) { emit('onAnchorShown', json); },
     log: function (msg) { /* 调试日志，如需排查可在此打开 */ },
     getTxtChunk: function (index) {
       if (Object.prototype.hasOwnProperty.call(txtChunkCache, index)) {

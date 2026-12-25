@@ -17,6 +17,15 @@ InkReader 的独立 Web 服务版（与 Android 工程 [inkreader](https://githu
 - EPUB 上传解析（OPF 元数据、封面提取）与 TXT 解析（UTF-8 / UTF-16 / GB18030 编码识别、章节识别、6000 字切块），自动生成 SVG 文字封面
 - 原文件与封面存 S3，后端同源流式转发（保留 `.epub` 后缀满足 epub.js 判定）
 - 阅读器：触屏滑动 / 鼠标三区点击 / 键盘翻页、目录跳转、书签增删跳转、进度条拖拽、字号/行距/字体/页边距/5 套纸张主题/亮度调节、阅读进度云端记忆与续读
+- **TTS 语音朗读（纯浏览器端合成，不走后端中转）**：
+  - 支持系统内置语音（Web Speech API `speechSynthesis`，免费无需 Key）和 10 种云端/自定义引擎（OpenAI Speech、Gemini TTS、Fish Audio、Azure 语音、阿里云百炼、火山引擎、AWS Polly、MiMo、Breeze TTS、Legado 自定义 HTTP 规则 `{{speakText}}` / `{{speakSpeed}}`）。
+  - 浏览器直接请求厂商接口并用 `<audio>` / `speechSynthesis` 播放；API Key 只保存在你的 TTS 配置里并直接发给厂商，不经过本服务后端。
+  - 后端仅复用 `settings` 表提供 `GET/PUT /api/settings/tts` 保存引擎参数与朗读偏好（不在服务端合成音频）。
+  - 预合成缓冲池（3~10 段可调）、浏览器内存 LRU 音频缓存、超长自然段按标点二次切分、跨章连续朗读。
+  - 朗读段落红字高亮、自动翻页跟随；手动翻页进入“自由浏览”不干扰朗读，可一键“回到朗读”；悬浮控制条支持上一段/下一段/暂停/停止。
+  - 引擎管理弹窗支持增删改、获取远端音色列表和“保存并试听”（方便直接验证 API Key 与跨域连通性）。
+
+> **关于浏览器跨域（CORS）**：音频直连厂商接口时受浏览器同源策略约束。OpenAI、Gemini 等常见接口支持浏览器 CORS；部分服务（如 AWS Polly、或你自己搭建但未配 `Access-Control-Allow-Origin` 的 HTTP 接口）会拦截浏览器跨域请求，界面会给出明确提示，请换用支持 CORS 的接口或使用系统内置语音。
 
 ## 本地开发
 
