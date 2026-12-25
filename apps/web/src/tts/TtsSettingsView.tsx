@@ -205,12 +205,6 @@ export const TtsSettingsView: React.FC<Props> = ({
             </span>
           </div>
           <div className="tts-range-hint">提前合成的段数，越大越流畅、占用内存/显存越多（3~10 段）</div>
-
-          <div className="tts-page-divider" />
-          <div className="tts-range-hint" style={{ lineHeight: 1.7 }}>
-            提示：所有音频均由浏览器直接请求厂商或自建接口合成并播放，不经过本服务后端中转。若局域网服务（如
-            192.168.x.x）仅在同一内网可达，外网访问网页时需通过内网穿透或组网工具连接。
-          </div>
         </div>
       </div>
 

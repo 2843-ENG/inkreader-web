@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Loader2, Trash2, Volume2, X } from 'lucide-react';
+import { Eye, EyeOff, Loader2, RefreshCw, Trash2, Volume2, X } from 'lucide-react';
 import {
   defaultBaseUrlFor,
   defaultModelFor,
@@ -11,7 +11,7 @@ import {
   TtsProviderType,
   TtsVoice,
 } from './types';
-import { fetchProviderVoices, staticVoicesFor, synthesizeSpeech } from './providers';
+import { fetchProviderModels, fetchProviderVoices, synthesizeSpeech } from './providers';
 
 interface Props {
   initialEngine: TtsEngine | null;
@@ -64,12 +64,23 @@ export const EngineManagerModal: React.FC<Props> = ({
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [okMsg, setOkMsg] = useState('');
-  const [remoteVoices, setRemoteVoices] = useState<TtsVoice[]>(() =>
-    staticVoicesFor(initialEngine ? initialEngine.provider : draft.provider),
-  );
+  const [remoteVoices, setRemoteVoices] = useState<TtsVoice[]>([]);
+  const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [openMenu, setOpenMenu] = useState<'voice' | 'model' | null>(null);
+  const [menuFilter, setMenuFilter] = useState('');
   const [testing, setTesting] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('.eng-fetch-wrap')) setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [openMenu]);
 
   useEffect(() => {
     return () => {
@@ -85,7 +96,9 @@ export const EngineManagerModal: React.FC<Props> = ({
     if (provider === 'system') return;
     const ne = newEngine(provider);
     setDraft((d) => ({ ...ne, id: d.id, createdAt: d.createdAt }));
-    setRemoteVoices(staticVoicesFor(provider));
+    setRemoteVoices([]);
+    setRemoteModels([]);
+    setOpenMenu(null);
     setError('');
     setInfo('');
     setOkMsg('');
@@ -131,19 +144,54 @@ export const EngineManagerModal: React.FC<Props> = ({
   };
 
   const handleFetchVoices = async () => {
+    if (loadingVoices) return;
+    if (openMenu === 'voice' && remoteVoices.length > 0) {
+      setOpenMenu(null);
+      return;
+    }
     setLoadingVoices(true);
+    setOpenMenu('voice');
+    setMenuFilter('');
+    setRemoteVoices([]);
     setError('');
     setInfo('');
     setOkMsg('');
     try {
       const list = await fetchProviderVoices(draft);
       setRemoteVoices(list);
-      if (!list.length) setInfo('该接口未返回音色列表，可直接在上方输入音色 ID');
-      else setOkMsg(`已获取 ${list.length} 个音色，点击下方标签可快速填入`);
+      if (!list.length) setInfo('接口未返回可用音色列表，可直接在框内输入音色 ID');
+      else setOkMsg(`已加载 ${list.length} 个音色，点击列表项填入`);
     } catch (e: any) {
+      setOpenMenu(null);
       setError(e?.message || '获取音色失败');
     } finally {
       setLoadingVoices(false);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (loadingModels) return;
+    if (openMenu === 'model' && remoteModels.length > 0) {
+      setOpenMenu(null);
+      return;
+    }
+    setLoadingModels(true);
+    setOpenMenu('model');
+    setMenuFilter('');
+    setRemoteModels([]);
+    setError('');
+    setInfo('');
+    setOkMsg('');
+    try {
+      const list = await fetchProviderModels(draft);
+      setRemoteModels(list);
+      if (!list.length) setInfo('接口未返回模型列表，可直接在框内输入模型名称');
+      else setOkMsg(`已获取 ${list.length} 个模型，点击列表项填入`);
+    } catch (e: any) {
+      setOpenMenu(null);
+      setError(e?.message || '获取模型失败');
+    } finally {
+      setLoadingModels(false);
     }
   };
 
@@ -332,25 +380,139 @@ export const EngineManagerModal: React.FC<Props> = ({
                 </label>
               )}
               {showModel && (
-                <label className="eng-field">
+                <div className="eng-field">
                   <span>{p === 'aws_polly' ? '引擎类型' : '模型 Model'}</span>
+                  <div className="eng-fetch-wrap">
+                    <input
+                      className="text-input"
+                      style={{ paddingRight: 38, flex: 1, minWidth: 0 }}
+                      placeholder={defaultModelFor(draft.provider)}
+                      value={draft.model}
+                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="eng-fetch-icon-btn"
+                      onClick={(e) => { e.preventDefault(); void handleFetchModels(); }}
+                      title="从接口获取模型列表"
+                      aria-label="获取模型列表"
+                      disabled={loadingModels}
+                    >
+                      <RefreshCw size={15} className={loadingModels ? 'spin-icon' : ''} />
+                    </button>
+                    {openMenu === 'model' && (
+                      <div className="eng-fetch-menu" onMouseDown={(e) => e.stopPropagation()}>
+                        {loadingModels ? (
+                          <div className="eng-fetch-empty">
+                            <Loader2 size={14} className="spin-icon" /> 正在获取模型…
+                          </div>
+                        ) : remoteModels.length === 0 ? (
+                          <div className="eng-fetch-empty">未获取到模型</div>
+                        ) : (
+                          <>
+                            {remoteModels.length > 10 && (
+                              <input
+                                className="eng-fetch-menu-filter"
+                                placeholder="筛选模型…"
+                                value={menuFilter}
+                                onChange={(e) => setMenuFilter(e.target.value)}
+                                onKeyDown={(e) => e.stopPropagation()}
+                              />
+                            )}
+                            {remoteModels
+                              .filter((m) => !menuFilter.trim() || m.toLowerCase().includes(menuFilter.trim().toLowerCase()))
+                              .slice(0, 120)
+                              .map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  className={`eng-fetch-menu-item ${draft.model === m ? 'active' : ''}`}
+                                  onClick={() => {
+                                    setDraft({ ...draft, model: m });
+                                    setOpenMenu(null);
+                                  }}
+                                >
+                                  {m}
+                                </button>
+                              ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="eng-field">
+                <span>音色 ID</span>
+                <div className="eng-fetch-wrap">
                   <input
                     className="text-input"
-                    placeholder={defaultModelFor(draft.provider)}
-                    value={draft.model}
-                    onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                    style={{ paddingRight: p === 'http_custom' ? undefined : 38, flex: 1, minWidth: 0 }}
+                    placeholder={defaultVoiceIdFor(draft) || '音色 ID（如 {{voiceId}}）'}
+                    value={draft.voiceId}
+                    onChange={(e) => setDraft({ ...draft, voiceId: e.target.value })}
                   />
-                </label>
-              )}
-              <label className="eng-field">
-                <span>音色 ID</span>
-                <input
-                  className="text-input"
-                  placeholder={defaultVoiceIdFor(draft) || '音色 ID（如 {{voiceId}}）'}
-                  value={draft.voiceId}
-                  onChange={(e) => setDraft({ ...draft, voiceId: e.target.value })}
-                />
-              </label>
+                  {p !== 'http_custom' && (
+                    <button
+                      type="button"
+                      className="eng-fetch-icon-btn"
+                      onClick={(e) => { e.preventDefault(); void handleFetchVoices(); }}
+                      title="从接口获取音色列表"
+                      aria-label="获取音色列表"
+                      disabled={loadingVoices}
+                    >
+                      <RefreshCw size={15} className={loadingVoices ? 'spin-icon' : ''} />
+                    </button>
+                  )}
+                  {openMenu === 'voice' && p !== 'http_custom' && (
+                    <div className="eng-fetch-menu" onMouseDown={(e) => e.stopPropagation()}>
+                      {loadingVoices ? (
+                        <div className="eng-fetch-empty">
+                          <Loader2 size={14} className="spin-icon" /> 正在获取音色…
+                        </div>
+                      ) : remoteVoices.length === 0 ? (
+                        <div className="eng-fetch-empty">未获取到音色</div>
+                      ) : (
+                        <>
+                          {remoteVoices.length > 10 && (
+                            <input
+                              className="eng-fetch-menu-filter"
+                              placeholder="筛选音色…"
+                              value={menuFilter}
+                              onChange={(e) => setMenuFilter(e.target.value)}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            />
+                          )}
+                          {remoteVoices
+                            .filter(
+                              (v) =>
+                                !menuFilter.trim() ||
+                                v.displayName.toLowerCase().includes(menuFilter.trim().toLowerCase()) ||
+                                v.id.toLowerCase().includes(menuFilter.trim().toLowerCase()),
+                            )
+                            .slice(0, 120)
+                            .map((v, idx) => (
+                              <button
+                                key={`${v.id || 'v'}-${idx}`}
+                                type="button"
+                                className={`eng-fetch-menu-item ${draft.voiceId === v.id ? 'active' : ''}`}
+                                onClick={() => {
+                                  setDraft({ ...draft, voiceId: v.id });
+                                  setOpenMenu(null);
+                                }}
+                              >
+                                {v.displayName}
+                                {v.displayName !== v.id && (
+                                  <span style={{ opacity: 0.5, fontSize: 11, marginLeft: 6 }}>{v.id}</span>
+                                )}
+                              </button>
+                            ))}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -364,31 +526,6 @@ export const EngineManagerModal: React.FC<Props> = ({
                 onChange={(e) => setDraft({ ...draft, voiceId: e.target.value })}
               />
             </label>
-          )}
-
-          {p !== 'http_custom' && (
-            <div className="eng-inline-btns" style={{ marginTop: -2 }}>
-              <button type="button" className="btn-text" onClick={handleFetchVoices} disabled={loadingVoices}>
-                {loadingVoices ? <Loader2 size={14} className="spin-icon" /> : null}
-                {loadingVoices ? '正在拉取音色…' : '从接口获取音色列表'}
-              </button>
-            </div>
-          )}
-
-          {remoteVoices.length > 0 && (
-            <div className="eng-chips">
-              {remoteVoices.slice(0, 30).map((v) => (
-                <button
-                  key={v.id || '__chip__'}
-                  type="button"
-                  className={`eng-chip ${draft.voiceId === v.id ? 'active' : ''}`}
-                  onClick={() => setDraft({ ...draft, voiceId: v.id })}
-                  title={v.displayName}
-                >
-                  {v.displayName}
-                </button>
-              ))}
-            </div>
           )}
 
           {showOptions && (
@@ -409,11 +546,6 @@ export const EngineManagerModal: React.FC<Props> = ({
               />
             </label>
           )}
-
-          <div className="eng-note" style={{ marginBottom: 10 }}>
-            音频由当前浏览器直接请求接口合成，不经过服务器中转。若浏览器与服务不在同一局域网，或页面为 HTTPS
-            而接口为 HTTP，可能会因网络/混合内容限制无法直连。
-          </div>
 
           {error && <div className="eng-msg error">{error}</div>}
           {info && <div className="eng-msg info">{info}</div>}

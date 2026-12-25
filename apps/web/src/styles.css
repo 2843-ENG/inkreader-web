@@ -2057,3 +2057,103 @@ input[type='radio'] {
 .ra-float-pill-action:hover {
   background: var(--bar-soft-bg);
 }
+
+/* 输入框内嵌拉取小图标与弹出列表（获取模型 / 获取音色） */
+.eng-fetch-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.eng-fetch-icon-btn {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--app-text-soft);
+  z-index: 2;
+}
+
+.eng-fetch-icon-btn:hover {
+  background: rgba(138, 106, 75, 0.1);
+  color: var(--app-primary);
+}
+
+.eng-fetch-icon-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.eng-fetch-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  min-width: 200px;
+  z-index: 60;
+  background: var(--app-surface);
+  color: var(--app-text);
+  border: 1px solid var(--app-outline);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(43, 38, 32, 0.16);
+  padding: 5px;
+  max-height: 205px;
+  overflow-y: auto;
+}
+
+.eng-fetch-menu-filter {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--app-outline-variant);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  margin-bottom: 4px;
+  background: var(--app-surface-low);
+  color: var(--app-text);
+  outline: none;
+}
+
+.eng-fetch-menu-filter:focus {
+  border-color: var(--app-primary);
+}
+
+.eng-fetch-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  color: var(--app-text);
+  word-break: break-all;
+}
+
+.eng-fetch-menu-item:hover {
+  background: rgba(138, 106, 75, 0.1);
+}
+
+.eng-fetch-menu-item.active {
+  background: rgba(138, 106, 75, 0.16);
+  color: var(--app-primary);
+  font-weight: 600;
+}
+
+.eng-fetch-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 8px;
+  font-size: 12px;
+  color: var(--app-text-soft);
+  text-align: center;
+}

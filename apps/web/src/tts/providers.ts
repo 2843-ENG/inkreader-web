@@ -1,4 +1,4 @@
-import { TtsEngine, TtsProviderType, TtsVoice } from './types';
+import { defaultBaseUrlFor, TtsEngine, TtsProviderType, TtsVoice } from './types';
 
 export interface SynthOptions {
   text: string;
@@ -357,6 +357,62 @@ export function staticVoicesFor(provider: TtsProviderType): TtsVoice[] {
     default:
       return [];
   }
+}
+
+/** 从厂商接口拉取可用模型列表（TTS 相关模型优先排在前面） */
+export async function fetchProviderModels(engine: TtsEngine): Promise<string[]> {
+  const baseRaw = (engine.baseUrl || defaultBaseUrlFor(engine.provider)).trim().replace(/\/+$/, '');
+  const headers: Record<string, string> = {};
+  if (engine.apiKey) headers.Authorization = `Bearer ${engine.apiKey}`;
+
+  const prioritizeTts = (ids: string[]): string[] => {
+    const clean = Array.from(new Set(ids.filter(Boolean)));
+    const isTts = (id: string) => /tts|speech|audio|voice|cosyvoice|sambert|sovits|polly|breeze|mimo/i.test(id);
+    const tts = clean.filter(isTts).sort();
+    const rest = clean.filter((id) => !isTts(id)).sort();
+    return [...tts, ...rest];
+  };
+
+  if (engine.provider === 'gemini_tts') {
+    if (!engine.apiKey.trim()) throw new Error('请先填写 API Key 再获取模型');
+    const resp = await fetchWithTimeout(`${baseRaw}/models?key=${encodeURIComponent(engine.apiKey.trim())}&pageSize=200`, {}, 15000);
+    if (!resp.ok) throw new Error(`获取模型失败（HTTP ${resp.status}）`);
+    const data = await resp.json();
+    const arr: any[] = Array.isArray(data?.models) ? data.models : [];
+    return prioritizeTts(arr.map((m) => String(m?.name || '').replace(/^models\//, '')).filter(Boolean));
+  }
+
+  if (engine.provider === 'aws_polly') {
+    return ['neural', 'standard', 'generative', 'long-form'];
+  }
+
+  if (engine.provider === 'azure_speech' || engine.provider === 'volcengine') {
+    throw new Error('该服务商的模型/发音人由控制台资源决定，请直接在框内输入模型名称');
+  }
+
+  // OpenAI 兼容端点：openai_speech / mimo / alibaba_cloud / breeze_tts / fish_audio
+  const cleanBase = baseRaw.replace(/\/audio\/speech$/, '');
+  const candidates = cleanBase.endsWith('/v1') || cleanBase.includes('/compatible-mode')
+    ? [`${cleanBase}/models`]
+    : [`${cleanBase}/models`, `${cleanBase}/v1/models`];
+  let lastErr = '';
+  for (const url of candidates) {
+    try {
+      const resp = await fetchWithTimeout(url, { headers }, 15000);
+      if (!resp.ok) {
+        lastErr = `HTTP ${resp.status}`;
+        continue;
+      }
+      const data = await resp.json();
+      const arr: any[] = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : Array.isArray(data?.models) ? data.models : [];
+      const ids = arr.map((it) => String(typeof it === 'string' ? it : it?.id || it?.name || '')).filter(Boolean);
+      if (ids.length) return prioritizeTts(ids);
+      lastErr = '接口返回的模型列表为空';
+    } catch (e: any) {
+      lastErr = e?.name === 'AbortError' ? '请求超时' : e?.message || '网络请求失败';
+    }
+  }
+  throw new Error(`该接口未提供模型列表（${lastErr || '无数据'}），可直接输入模型名称`);
 }
 
 /* ===================== 音频合成 ===================== */
