@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>墨阅 · 阅读中</title>
+<link rel="stylesheet" href="reader.css">
+<style>
+  /* 鼠标点击翻页提示与桌面端手势补充 */
+  #tap-layer { cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="epub-stage" class="stage hidden"></div>
+
+  <div id="txt-stage" class="stage hidden">
+    <div id="txt-clip">
+      <div id="txt-flow"></div>
+    </div>
+  </div>
+
+  <div id="tap-layer" class="hidden">
+    <div class="tz tz-left" data-zone="left"></div>
+    <div class="tz tz-center" data-zone="center"></div>
+    <div class="tz tz-right" data-zone="right"></div>
+  </div>
+
+  <div id="loading">
+    <div class="loader">
+      <span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+</div>
+
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/epub.min.js"></script>
+<script src="bridge.js"></script>
+<script src="reader.js"></script>
+</body>
+</html>

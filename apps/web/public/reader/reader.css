@@ -1,0 +1,211 @@
+/* 这里的颜色只是首帧兜底，真正生效的纸张色由原生 applyStyle() 注入（见 reader.js）。
+   纸张的唯一定义在 Kotlin 的 ReaderThemes，改颜色请改那里，不要在这里另开一份。 */
+:root {
+  --bg: #F7F3EC;
+  --fg: #2B2620;
+  --muted: #9A9082;
+  --accent: #8A6A4B;
+  --fs: 18px;
+  --lh: 1.75;
+  --ls: 0.01em;
+  --pad-h: 22px;
+  --pad-v: 34px;
+  --font: -apple-system, "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --col-w: 0px;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+  padding-top: var(--safe-top, 0px);
+  padding-bottom: var(--safe-bottom, 0px);
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ============ EPUB ============ */
+#epub-stage {
+  left: var(--pad-h);
+  right: var(--pad-h);
+  top: var(--pad-v);
+  bottom: var(--pad-v);
+}
+
+/* 关闭滚动回弹：epub.js 分页靠 scrollLeft，越界回弹会表现为「章内循环」 */
+#epub-stage,
+#epub-stage > div,
+#epub-stage .epub-container,
+#epub-stage .epub-view {
+  overscroll-behavior: none !important;
+  -webkit-overflow-scrolling: auto !important;
+}
+
+#epub-stage iframe {
+  border: 0;
+  background: transparent;
+}
+
+/* ============ TXT ============ */
+#txt-clip {
+  position: absolute;
+  left: var(--pad-h);
+  right: var(--pad-h);
+  top: var(--pad-v);
+  bottom: var(--pad-v);
+  overflow: hidden;
+  will-change: transform;
+}
+
+#txt-flow {
+  height: 100%;
+  column-fill: auto;
+  column-gap: 0;
+  column-width: var(--col-w);
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: var(--lh);
+  letter-spacing: var(--ls);
+  text-align: justify;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  transition: transform 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#txt-flow.no-anim {
+  transition: none;
+}
+
+#txt-flow p {
+  margin: 0;
+  text-indent: 2em;
+  text-align: justify;
+  white-space: pre-wrap;
+}
+
+#txt-flow p.blank {
+  text-indent: 0;
+  height: calc(var(--lh) * 1em * 0.6);
+}
+
+/* 章节标题段落 */
+#txt-flow p.heading {
+  text-indent: 0;
+  font-weight: 600;
+  text-align: center;
+  margin: 0.4em 0 1em;
+  font-size: 1.16em;
+  letter-spacing: 0.04em;
+}
+
+/* ============ 点击区域 ============ */
+#tap-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.tz {
+  height: 100%;
+}
+
+.tz-left { width: 30%; }
+.tz-center { width: 40%; }
+.tz-right { width: 30%; }
+
+/* ============ 加载 ============ */
+#loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  transition: opacity 0.3s ease;
+  z-index: 20;
+}
+
+#loading.gone {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loader {
+  display: flex;
+  gap: 7px;
+  align-items: flex-end;
+}
+
+.loader span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+  animation: pulse 1.15s infinite ease-in-out;
+}
+
+.loader span:nth-child(2) { animation-delay: 0.16s; }
+.loader span:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes pulse {
+  0%, 100% { transform: translateY(0); opacity: 0.28; }
+  50% { transform: translateY(-7px); opacity: 1; }
+}
+
+/* ============ Toast ============ */
+#toast {
+  position: absolute;
+  left: 50%;
+  bottom: 88px;
+  transform: translate(-50%, 12px);
+  max-width: 78%;
+  padding: 9px 16px;
+  border-radius: 20px;
+  background: rgba(30, 26, 22, 0.88);
+  color: #F5EFE4;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  z-index: 40;
+  font-family: -apple-system, "PingFang SC", sans-serif;
+}
+
+#toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

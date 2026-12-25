@@ -1,0 +1,72 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Book {
+  id              String     @id
+  title           String
+  author          String     @default("")
+  format          String
+  s3Key           String     @map("s3_key")
+  coverS3Key      String?    @map("cover_s3_key")
+  sizeBytes       Int        @default(0) @map("size_bytes")
+  addedAt         DateTime   @default(now()) @map("added_at")
+  lastReadAt      DateTime?  @map("last_read_at")
+  totalChars      Int        @default(0) @map("total_chars")
+  chunkCount      Int        @default(0) @map("chunk_count")
+  chapterCount    Int        @default(0) @map("chapter_count")
+  progressPercent Float      @default(0) @map("progress_percent")
+  progressLabel   String     @default("") @map("progress_label")
+  finished        Boolean    @default(false)
+  groupId         String     @default("") @map("group_id")
+
+  progress        Progress?
+  bookmarks       Bookmark[]
+
+  @@map("books")
+}
+
+model BookGroup {
+  id        String   @id
+  name      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("book_groups")
+}
+
+model Progress {
+  bookId    String   @id @map("book_id")
+  locator   String
+  percent   Float
+  chapter   String   @default("")
+  updatedAt DateTime @default(now()) @map("updated_at")
+
+  book      Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("progress")
+}
+
+model Bookmark {
+  id        String   @id
+  bookId    String   @map("book_id")
+  locator   String
+  label     String
+  percent   Float
+  createdAt DateTime @default(now()) @map("created_at")
+
+  book      Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@map("bookmarks")
+}
+
+model Setting {
+  key   String @id
+  value String
+
+  @@map("settings")
+}
