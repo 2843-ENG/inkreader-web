@@ -242,7 +242,33 @@ function stripSuffix(base: string, suffix: string): string {
 export async function fetchProviderVoices(engine: TtsEngine): Promise<TtsVoice[]> {
   const baseRaw = engine.baseUrl.trim();
   switch (engine.provider) {
-    case 'openai_speech':
+    case 'openai_speech': {
+      // 自建 OpenAI 兼容服务（如 gsv-relay / GPT-SoVITS / Kokoro）常提供 GET {base}/audio/voices
+      if (baseRaw && !baseRaw.includes('api.openai.com')) {
+        const clean = baseRaw.replace(/\/+$/, '').replace(/\/audio\/speech$/, '');
+        const candidates = clean.endsWith('/v1') ? [`${clean}/audio/voices`] : [`${clean}/audio/voices`, `${clean}/v1/audio/voices`];
+        for (const url of candidates) {
+          try {
+            const headers: Record<string, string> = {};
+            if (engine.apiKey) headers.Authorization = `Bearer ${engine.apiKey}`;
+            const resp = await fetchWithTimeout(url, { headers }, 10000);
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const rawList = Array.isArray(data?.voices) ? data.voices : Array.isArray(data?.data) ? data.data : [];
+            const list = rawList
+              .map((it: any) => ({
+                id: String(it?.id || it?.voice_id || ''),
+                displayName: String(it?.name || it?.displayName || it?.id || ''),
+              }))
+              .filter((v: TtsVoice) => v.id);
+            if (list.length) return list;
+          } catch {
+            // 尝试下一个候选地址
+          }
+        }
+      }
+      return VOICES_OPENAI;
+    }
     case 'mimo':
       return VOICES_OPENAI;
     case 'gemini_tts':
@@ -391,11 +417,14 @@ async function responseToResult(resp: Response, fallbackFormat = 'mp3'): Promise
 
 async function synthOpenAI(engine: TtsEngine, req: SynthOptions): Promise<SynthResult> {
   try {
-    if (!engine.apiKey) throw new Error('OpenAI API Key 不能为空');
     const model = engine.model || 'gpt-4o-mini-tts';
     if (!req.voiceId) throw new Error('请选择音色');
-    const base = (engine.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    const endpoint = base.endsWith('/audio/speech') ? base : `${base}/audio/speech`;
+    const base = (engine.baseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+    const endpoint = base.endsWith('/audio/speech')
+      ? base
+      : base.endsWith('/v1')
+        ? `${base}/audio/speech`
+        : `${base}/v1/audio/speech`;
     const body: Record<string, any> = {
       model,
       input: req.text,
@@ -403,12 +432,16 @@ async function synthOpenAI(engine: TtsEngine, req: SynthOptions): Promise<SynthR
       response_format: 'mp3',
       speed: Math.min(4, Math.max(0.25, req.speed)),
     };
-    if (req.instructions && !model.startsWith('tts-1')) body.instructions = req.instructions;
+    if (req.instructions && !model.startsWith('tts-1') && !model.includes('gpt-sovits')) body.instructions = req.instructions;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    // 自建服务（如本地 GPT-SoVITS 中转）通常无需 API Key，留空则不发送 Authorization 头
+    if (engine.apiKey) headers.Authorization = `Bearer ${engine.apiKey}`;
 
     const resp = await ensureOk(
       await fetchWithTimeout(endpoint, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${engine.apiKey}`, 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       }, 120000),
       'OpenAI TTS',
@@ -709,23 +742,42 @@ const FORBIDDEN_HEADERS = new Set([
   'accept-encoding', 'cookie', 'sec-fetch-mode', 'sec-fetch-site', 'sec-fetch-dest',
 ]);
 
-function fillVars(text: string, raw: string, encoded: string, speed: number): string {
+type FillMode = 'url' | 'json' | 'form' | 'plain';
+
+interface FillCtx {
+  raw: string;
+  encoded: string;
+  speed: number;
+  voiceId: string;
+}
+
+function fillVars(text: string, ctx: FillCtx, mode: FillMode): string {
   return text.replace(VAR_PATTERN, (_, expr: string) => {
     switch (expr.trim()) {
       case 'speakText':
-        return encoded;
+        if (mode === 'url' || mode === 'form') return ctx.encoded;
+        // 在 JSON 字符串模板里做 JSON 转义（不带首尾引号），防止引号/换行撑破 JSON；
+        // 在 JS 对象 body 模式下由外层 JSON.stringify 统一转义，这里走 raw（调用方传 'plain'）
+        return mode === 'json' ? JSON.stringify(ctx.raw).slice(1, -1) : ctx.raw;
       case 'speakTextRaw':
       case 'java.decodeURI(speakText)':
-        return raw;
+        return mode === 'url' || mode === 'form' ? ctx.raw : ctx.raw;
       case 'speakSpeed':
-        return String(speed);
+      case 'speed':
+        return String(ctx.speed);
+      case 'speakSpeedPercent':
+        return String(Math.round((ctx.speed - 1) * 100));
+      case 'voiceId':
+      case 'voice':
+      case 'speakVoice':
+        return ctx.voiceId;
       case 'java.encodeURI(speakText)':
       case 'java.encodeURI(speakText,"UTF-8")':
       case "java.encodeURI(speakText, 'UTF-8')":
       case 'encodeURIComponent(speakText)':
-        return encoded;
+        return ctx.encoded;
       default:
-        return '';
+        return expr.trim() ? `{{${expr}}}` : '';
     }
   });
 }
@@ -750,21 +802,44 @@ function cleanHeaders(h: Record<string, string>): Record<string, string> {
   return out;
 }
 
+function fillJsonValue(val: any, ctx: FillCtx): any {
+  if (typeof val === 'string') {
+    // 纯变量占位时保留数值类型（如 {"speed":"{{speakSpeed}}"} -> 1.2）
+    if (val.trim() === '{{speakSpeed}}' || val.trim() === '{{speed}}') return ctx.speed;
+    return fillVars(val, ctx, 'plain');
+  }
+  if (Array.isArray(val)) return val.map((v) => fillJsonValue(v, ctx));
+  if (val && typeof val === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) out[k] = fillJsonValue(v, ctx);
+    return out;
+  }
+  return val;
+}
+
 async function synthHttpCustom(engine: TtsEngine, req: SynthOptions): Promise<SynthResult> {
   let cfg: any;
   try {
     cfg = JSON.parse(engine.baseUrl || '{}');
   } catch {
-    throw new Error('HTTP 朗读配置（接口配置框）不是合法的 JSON');
+    throw new Error('Legado 自定义规则（接口配置框）不是合法的 JSON');
   }
-  const urlRule = String(cfg.url || '');
-  if (!urlRule) throw new Error('HTTP 朗读缺少 url 字段');
-  const expectMime = String(cfg.contentType || '').trim();
-  const speedSrc = Math.min(80, Math.max(0, Number(cfg.speed ?? 5) || 0)) + 5;
+  // 兼容把数组形式导入的情况（取第一条规则）
+  if (Array.isArray(cfg)) cfg = cfg[0] || {};
+  const urlRule = String(cfg.url || '').trim();
+  if (!urlRule) throw new Error('Legado 规则缺少 url 字段');
+
+  const ctx: FillCtx = {
+    raw: req.text,
+    encoded: encodeURIComponent(req.text),
+    // Legado 的 speed 5 对应正常倍速 1.0；这里直接使用阅读器的实际语速倍率（如 1、1.2）
+    speed: Number(Math.min(4, Math.max(0.25, req.speed || 1)).toFixed(3)),
+    voiceId: req.voiceId || '',
+  };
 
   const [rawUrl, option] = splitUrlOption(urlRule);
-  const encoded = encodeURIComponent(req.text);
-  const url = fillVars(rawUrl, req.text, encoded, speedSrc);
+  const url = fillVars(rawUrl, ctx, 'url');
+  const method = String(option?.method || cfg.method || 'GET').toUpperCase();
 
   const headers: Record<string, string> = {};
   const addHeaders = (raw: any) => {
@@ -772,59 +847,61 @@ async function synthHttpCustom(engine: TtsEngine, req: SynthOptions): Promise<Sy
     try {
       const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
       for (const k of Object.keys(obj || {})) {
-        headers[k] = fillVars(String(obj[k]), req.text, encoded, speedSrc);
+        headers[k] = fillVars(String(obj[k]), ctx, 'url');
       }
     } catch {
-      // ignore bad header block
+      // 忽略无法解析的 header 片段
     }
   };
   addHeaders(cfg.header);
-  if (option?.headers) addHeaders(option.headers);
+  addHeaders(cfg.headers);
+  if (option) {
+    addHeaders(option.header);
+    addHeaders(option.headers);
+  }
   const finalHeaders = cleanHeaders(headers);
+  const hasContentType = () => Object.keys(finalHeaders).some((k) => k.toLowerCase() === 'content-type');
 
-  const method = String(option?.method || 'GET').toUpperCase();
-  const bodyObj = option?.body;
+  const bodyTpl = option && option.body !== undefined ? option.body : cfg.body;
   let body: BodyInit | undefined;
-  if (method !== 'GET' && method !== 'HEAD' && bodyObj !== undefined && bodyObj !== null) {
-    if (typeof bodyObj === 'object') {
-      const filled: Record<string, string> = {};
-      for (const k of Object.keys(bodyObj)) {
-        filled[k] = fillVars(String(bodyObj[k]), req.text, encoded, speedSrc);
+  if (method !== 'GET' && method !== 'HEAD' && bodyTpl !== undefined && bodyTpl !== null) {
+    if (typeof bodyTpl === 'string') {
+      const trimmed = bodyTpl.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        body = fillVars(bodyTpl, ctx, 'json');
+        if (!hasContentType()) finalHeaders['Content-Type'] = 'application/json';
+      } else {
+        body = fillVars(bodyTpl, ctx, 'plain');
       }
+    } else if (typeof bodyTpl === 'object') {
+      const filled = fillJsonValue(bodyTpl, ctx);
       const ctKey = Object.keys(finalHeaders).find((k) => k.toLowerCase() === 'content-type');
-      const ct = ctKey ? finalHeaders[ctKey] : '';
-      if (ct.toLowerCase().includes('json')) {
+      const ct = ctKey ? finalHeaders[ctKey].toLowerCase() : '';
+      if (!ctKey || ct.includes('json')) {
         body = JSON.stringify(filled);
-      } else if (ct) {
-        body = JSON.stringify(filled);
+        if (!hasContentType()) finalHeaders['Content-Type'] = 'application/json';
       } else {
         const params = new URLSearchParams();
-        for (const [k, v] of Object.entries(filled)) params.append(k, v);
+        for (const [k, v] of Object.entries(filled)) params.append(k, String(v));
         body = params.toString();
-        finalHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
-      }
-    } else {
-      body = fillVars(String(bodyObj), req.text, encoded, speedSrc);
-      if (!Object.keys(finalHeaders).some((k) => k.toLowerCase() === 'content-type')) {
-        finalHeaders['Content-Type'] = 'application/json';
+        finalHeaders[ctKey] = 'application/x-www-form-urlencoded';
       }
     }
   }
 
   try {
-    const resp = await fetchWithTimeout(url, { method, headers: finalHeaders, body }, 120000);
+    const resp = await fetchWithTimeout(url, { method, headers: finalHeaders, body, credentials: 'omit' }, 120000);
     const actualMime = (resp.headers.get('content-type') || '').split(';')[0].trim();
+    if (!resp.ok) {
+      await ensureOk(resp, 'Legado TTS');
+    }
     if (actualMime === 'application/json' || actualMime.startsWith('text/')) {
       const txt = await resp.text();
       throw new Error(`TTS 服务器返回错误：${sanitizeError(txt, 200)}`);
     }
-    await ensureOk(resp, 'HTTP 朗读');
-    if (expectMime && !finalHeaders['Content-Type'] && !Object.keys(finalHeaders).some((k) => k.toLowerCase() === 'content-type')) {
-      // optional hint only
-    }
     return await responseToResult(resp, 'mp3');
   } catch (e) {
-    if (e instanceof TypeError) throw wrapNetworkError(e, 'HTTP 朗读');
+    if (e instanceof TypeError) throw wrapNetworkError(e, 'Legado TTS');
     throw e;
   }
 }

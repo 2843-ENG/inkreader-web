@@ -32,7 +32,7 @@ const HTTP_CUSTOM_PRESET = JSON.stringify(
 
 const POST_CUSTOM_PRESET = JSON.stringify(
   {
-    url: 'https://your-tts-api.example.com/tts,{"method":"POST","headers":{"Content-Type":"application/json"},"body":{"text":"{{speakTextRaw}}","speed":"{{speakSpeed}}"}}',
+    url: 'https://your-tts-api.example.com/v1/audio/speech,{"method":"POST","headers":{"Content-Type":"application/json"},"body":"{\\"model\\":\\"tts-1\\",\\"input\\":\\"{{speakText}}\\",\\"voice\\":\\"alloy\\",\\"speed\\":{{speakSpeed}}}"}',
     speed: 5,
   },
   null,
@@ -256,7 +256,7 @@ export const EngineManagerModal: React.FC<Props> = ({ engines, onSave, onDelete,
                       </button>
                     </div>
                     <small className="tts-muted-note">
-                      支持 {'{{speakText}}'}（URL编码）、{'{{speakTextRaw}}'}（原文）、{'{{speakSpeed}}'} 变量；header 字段可写 JSON 字符串。
+                      兼容 Legado 规则 JSON（含 url 后的 ,{"{method...}"} 写法）：{'{{speakText}}'}（URL 中自动编码，JSON body 中自动转义）、{'{{speakTextRaw}}'}（原文）、{'{{speakSpeed}}'}（语速倍率）、{'{{voiceId}}'}（上方音色 ID）。也可以直接用上方音色 ID 拼入规则（如 voice 设为 {'{{voiceId}}'}）。
                     </small>
                   </label>
                 ) : (
