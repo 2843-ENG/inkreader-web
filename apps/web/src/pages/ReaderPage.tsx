@@ -756,6 +756,33 @@ export default function ReaderPage() {
         </div>
       </div>
 
+      {/* 手动翻离朗读位置后的顶部悬浮提示胶囊（对齐安卓 ReaderUi） */}
+      {ttsState.active && ttsState.detached && (ttsState.playing || ttsState.paused) && (
+        <div
+          className={`ra-float-pill ${menuVisible ? 'below-topbar' : ''}`}
+          style={{ borderColor: barLight ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.10)' }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <span className="ra-float-pill-hint">朗读在其他页</span>
+          <button
+            className="ra-float-pill-action"
+            onClick={() => playerRef.current?.followCurrent()}
+          >
+            回到朗读
+          </button>
+          <button
+            className="ra-float-pill-action"
+            onClick={() => {
+              setMenuVisible(false);
+              setPanel('none');
+              void playerRef.current?.startFromView();
+            }}
+          >
+            从本页读
+          </button>
+        </div>
+      )}
+
       {/* 常驻朗读控制条（菜单收起时显示） */}
       {!menuVisible && ttsState.active && (
         <ReadAloudBar
