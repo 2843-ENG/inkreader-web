@@ -1,19 +1,9 @@
 import React from 'react';
-import {
-  LocateFixed,
-  Pause,
-  Play,
-  SkipBack,
-  SkipForward,
-  Square,
-  Volume2,
-  X,
-} from 'lucide-react';
+import { AlertCircle, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { ReadAloudState } from './player';
 
 interface Props {
   state: ReadAloudState;
-  engineName: string;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -22,9 +12,12 @@ interface Props {
   onOpenPanel: () => void;
 }
 
+/**
+ * 常驻朗读条（对齐安卓 ReadAloudBar.kt）：
+ * 贴在底部的通栏条 + 顶部 2dp 进度线 + 纯图标控制键 + 居中单行状态文字。
+ */
 export const ReadAloudBar: React.FC<Props> = ({
   state,
-  engineName,
   onTogglePlay,
   onPrev,
   onNext,
@@ -33,56 +26,57 @@ export const ReadAloudBar: React.FC<Props> = ({
   onOpenPanel,
 }) => {
   if (!state.active) return null;
-  const pct = state.totalSegments > 0 ? ((state.currentSegment + 1) / state.totalSegments) * 100 : 0;
+
+  const progress =
+    state.totalSegments > 0
+      ? Math.min(100, ((state.currentSegment + (state.paused ? 0 : 1)) / state.totalSegments) * 100)
+      : state.synthesizing
+        ? 35
+        : 0;
+
+  const statusLine = state.synthesizing
+    ? `正在合成第 ${state.currentSegment + 1}/${Math.max(state.totalSegments, state.currentSegment + 1)} 段…（已缓存 ${state.buffered} 段）`
+    : state.currentText || `文本 〔已缓存 ${state.buffered} 段〕`;
 
   return (
-    <div className="readaloud-float" onClick={(e) => e.stopPropagation()}>
-      <div className="ra-progress-track">
-        <div className="ra-progress-bar" style={{ width: `${pct}%` }} />
+    <div className="ra-docked" onClick={(e) => e.stopPropagation()}>
+      <div className="ra-docked-track">
+        <div className="ra-docked-fill" style={{ width: `${progress}%` }} />
       </div>
-      <div className="ra-body">
-        <div className="ra-controls">
-          <button className="ra-btn" onClick={onPrev} title="上一段" disabled={state.currentSegment <= 0}>
-            <SkipBack size={19} />
-          </button>
-          <button className="ra-btn ra-play-btn" onClick={onTogglePlay} title={state.playing ? '暂停' : '继续'}>
-            {state.playing ? <Pause size={22} /> : <Play size={22} />}
-          </button>
-          <button className="ra-btn" onClick={onNext} title="下一段">
-            <SkipForward size={19} />
-          </button>
-          <button className="ra-btn" onClick={onStop} title="停止朗读">
-            <Square size={16} />
-          </button>
-        </div>
-
-        <button className="ra-info" onClick={onOpenPanel} title="打开朗读设置">
-          <div className="ra-info-top">
-            <span className="ra-engine-name">{engineName}</span>
-            {state.synthesizing && <span className="ra-tag">合成中</span>}
-            {state.detached && <span className="ra-tag warn">自由浏览</span>}
-            {state.paused && !state.error && <span className="ra-tag muted">已暂停</span>}
-          </div>
-          <div className={`ra-sentence ${state.error ? 'error' : ''}`}>
-            {state.error || state.currentText || state.title || '朗读准备中…'}
-          </div>
+      <div className="ra-docked-inner">
+        <button className="ra-docked-btn" onClick={onPrev} title="上一段" aria-label="上一段">
+          <SkipBack size={20} />
+        </button>
+        <button
+          className="ra-docked-btn primary"
+          onClick={onTogglePlay}
+          title={state.playing ? '暂停' : '播放'}
+          aria-label={state.playing ? '暂停' : '播放'}
+        >
+          {state.playing ? <Pause size={28} /> : <Play size={28} />}
+        </button>
+        <button className="ra-docked-btn" onClick={onNext} title="下一段" aria-label="下一段">
+          <SkipForward size={20} />
         </button>
 
-        <div className="ra-side-actions">
-          <button
-            className={`ra-btn ${state.detached ? 'highlight' : ''}`}
-            onClick={onFollow}
-            title={state.detached ? '回到朗读位置并恢复自动翻页' : '定位到当前朗读段落'}
-          >
-            <LocateFixed size={19} />
+        <button className="ra-docked-center" onClick={onOpenPanel} title="打开语音朗读面板">
+          <div className="ra-docked-text">{statusLine}</div>
+          {state.error && <div className="ra-docked-error">{state.error}</div>}
+        </button>
+
+        {state.detached && (
+          <button className="ra-docked-btn primary" onClick={onFollow} title="回到朗读位置" aria-label="回到朗读位置">
+            <SkipBack size={16} />
           </button>
-          <button className="ra-btn" onClick={onOpenPanel} title="朗读设置">
-            <Volume2 size={19} />
+        )}
+        {state.error ? (
+          <button className="ra-docked-btn" onClick={onOpenPanel} title="查看错误详情">
+            <AlertCircle size={19} />
           </button>
-          <button className="ra-btn ra-close" onClick={onStop} title="关闭">
-            <X size={17} />
-          </button>
-        </div>
+        ) : null}
+        <button className="ra-docked-btn" onClick={onStop} title="停止朗读" aria-label="停止朗读">
+          <X size={21} />
+        </button>
       </div>
     </div>
   );

@@ -505,6 +505,7 @@
     renderChunk(data.text || '', data.heading || false);
     layoutTxt(charInChunk || 0);
     if (txtState.chunkTitle) call('onChapter', txtState.chunkTitle);
+    reportProgress();
     return true;
   }
 

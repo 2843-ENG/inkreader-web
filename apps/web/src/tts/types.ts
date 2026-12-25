@@ -125,7 +125,7 @@ export function newEngine(provider: TtsProviderType, name?: string): TtsEngine {
   const now = Date.now();
   return {
     id: `tts_${now}_${Math.floor(Math.random() * 10000)}`,
-    name: name || label,
+    name: name || (provider === 'http_custom' ? '自定义 HTTP' : label),
     provider,
     baseUrl: defaultBaseUrlFor(provider),
     apiKey: '',

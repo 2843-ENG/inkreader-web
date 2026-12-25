@@ -3,9 +3,10 @@ import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Bookmark as BookmarkIcon,
-  Check,
+  BookmarkPlus,
   List,
-  Settings2,
+  Settings,
+  Sun,
   Trash2,
   Volume2,
 } from 'lucide-react';
@@ -20,27 +21,25 @@ import {
   TocItem,
   TxtPayload,
 } from '../types';
+import { BottomPanel, InkSlider, alphaHex, isLightColor, paperSurface } from '../components/ink-ui';
 import {
   ChapterLoadResult,
   ReadAloudPlayer,
   ReadAloudState,
   ReaderTtsBridge,
   ViewStart,
-  getSystemVoices,
 } from '../tts/player';
 import {
   DEFAULT_TTS_PREFS,
   ReadAloudPreferences,
   SYSTEM_ENGINE_ID,
   TtsEngine,
-  TtsVoice,
 } from '../tts/types';
-import { fetchProviderVoices, staticVoicesFor } from '../tts/providers';
 import { TtsSheet } from '../tts/TtsSheet';
 import { ReadAloudBar } from '../tts/ReadAloudBar';
-import { EngineManagerModal } from '../tts/EngineManagerModal';
+import { TtsSettingsView } from '../tts/TtsSettingsView';
 
-type Panel = 'none' | 'toc' | 'bookmarks' | 'settings' | 'tts';
+type Panel = 'none' | 'toc' | 'bookmarks' | 'settings' | 'brightness' | 'tts';
 
 interface ProgressUi {
   percent: number;
@@ -79,10 +78,7 @@ export default function ReaderPage() {
     currentSegment: 0, totalSegments: 0, currentText: '', title: '', error: null, detached: false,
   });
   const [ttsCfgLoaded, setTtsCfgLoaded] = useState(false);
-  const [engineModalOpen, setEngineModalOpen] = useState(false);
-  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [providerVoices, setProviderVoices] = useState<TtsVoice[]>([]);
-  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [ttsSettingsOpen, setTtsSettingsOpen] = useState(false);
 
   const playerRef = useRef<ReadAloudPlayer | null>(null);
   const reqCounterRef = useRef(1);
@@ -507,7 +503,6 @@ export default function ReaderPage() {
       }
       setTtsCfgLoaded(true);
     })();
-    getSystemVoices().then(setSystemVoices);
   }, []);
 
   // 同步配置给播放器并持久化
@@ -521,41 +516,8 @@ export default function ReaderPage() {
     }, 400);
   }, [ttsEngines, ttsPrefs, ttsCfgLoaded]);
 
-  // 当前云端引擎的音色列表（预设或远端拉取）
-  useEffect(() => {
-    const eng = ttsEngines.find((e) => e.id === ttsPrefs.engineId);
-    if (!eng || ttsPrefs.engineId === SYSTEM_ENGINE_ID) {
-      setProviderVoices([]);
-      return;
-    }
-    setProviderVoices(staticVoicesFor(eng.provider));
-    let cancelled = false;
-    if (eng.provider === 'fish_audio' || eng.provider === 'breeze_tts') {
-      fetchProviderVoices(eng)
-        .then((list) => { if (!cancelled && list.length) setProviderVoices(list); })
-        .catch(() => undefined);
-    }
-    return () => { cancelled = true; };
-  }, [ttsEngines, ttsPrefs.engineId]);
-
   const handleTtsPrefsChange = (patch: Partial<ReadAloudPreferences>) => {
     setTtsPrefs((prev) => ({ ...prev, ...patch }));
-  };
-
-  const refreshProviderVoices = async () => {
-    const eng = ttsEngines.find((e) => e.id === ttsPrefs.engineId);
-    if (!eng) return;
-    setLoadingVoices(true);
-    try {
-      const list = await fetchProviderVoices(eng);
-      setProviderVoices(list);
-      if (!list.length) showToast('该引擎无远端音色列表，可直接输入音色 ID');
-      else showToast(`已获取 ${list.length} 个音色`);
-    } catch {
-      showToast('获取音色失败');
-    } finally {
-      setLoadingVoices(false);
-    }
   };
 
   const handleSaveEngine = (engine: TtsEngine) => {
@@ -581,15 +543,23 @@ export default function ReaderPage() {
 
   const handleKeyAction = useCallback((key: string) => {
     if (key === 'Escape') {
-      setMenuVisible((v) => (v ? false : v));
-      setPanel('none');
+      if (ttsSettingsOpen) {
+        setTtsSettingsOpen(false);
+        return;
+      }
+      if (panel !== 'none') {
+        setPanel('none');
+        return;
+      }
+      setMenuVisible(false);
       return;
     }
+    if (ttsSettingsOpen) return;
     if (key === 'ArrowLeft' || key === 'PageUp') callReader('prevPage');
     else if (key === 'ArrowRight' || key === 'PageDown' || key === ' ') callReader('nextPage');
     else if (key === 'Home') callReader('goToPercent', 0);
     else if (key === 'End') callReader('goToPercent', 1);
-  }, [callReader]);
+  }, [callReader, ttsSettingsOpen, panel]);
 
   useEffect(() => {
     let lastKey = '';
@@ -640,9 +610,8 @@ export default function ReaderPage() {
 
   const handleSeek = (val: number) => {
     setSliderVal(val);
-    setProgressUi((prev) => ({ ...prev, percent: val / 100 }));
     if (sliderTimerRef.current) clearTimeout(sliderTimerRef.current);
-    sliderTimerRef.current = setTimeout(() => callReader('goToPercent', val / 100), 180);
+    sliderTimerRef.current = setTimeout(() => callReader('goToPercent', val / 100), 200);
   };
 
   const openTocItem = (item: TocItem) => {
@@ -702,15 +671,40 @@ export default function ReaderPage() {
   };
 
   const theme = READER_THEMES[settings.themeIndex] || READER_THEMES[0];
+  const barBg = paperSurface(theme.bg);
+  const barLight = isLightColor(barBg);
 
   const containerStyle = {
     backgroundColor: theme.bg,
     color: theme.fg,
-    '--reader-bg': theme.bg,
-    '--reader-fg': theme.fg,
-    '--reader-muted': theme.muted,
-    '--reader-accent': theme.accent,
+    '--bar-bg': barBg,
+    '--bar-fg': theme.fg,
+    '--bar-muted': theme.muted,
+    '--bar-accent': theme.accent,
+    '--bar-hairline': alphaHex(theme.muted, barLight ? 0.24 : 0.26),
+    '--bar-soft-bg': alphaHex(theme.accent, barLight ? 0.08 : 0.14),
+    '--bar-divider': alphaHex(theme.muted, 0.22),
+    '--bar-play-bg': alphaHex(theme.accent, barLight ? 0.14 : 0.22),
+    '--slider-track': alphaHex(theme.muted, 0.28),
+    '--switch-accent': theme.accent,
   } as React.CSSProperties;
+
+  const closeSheet = () => setPanel('none');
+
+  const activeTocIdx = (() => {
+    const exact = toc.findIndex((t) => t.label && t.label === progressUi.chapter);
+    if (exact >= 0) return exact;
+    let best = -1;
+    toc.forEach((t, i) => {
+      if (typeof t.percent === 'number' && t.percent <= progressUi.percent + 0.001) best = i;
+    });
+    return best;
+  })();
+
+  const pageLabel =
+    progressUi.pages > 0
+      ? `${progressUi.page || 1}/${progressUi.pages} 页`
+      : `${(progressUi.percent * 100).toFixed(1)}%`;
 
   return (
     <div className="reader-root" style={containerStyle}>
@@ -735,86 +729,37 @@ export default function ReaderPage() {
         </div>
       )}
 
-      {/* 点击遮罩关闭菜单 */}
-      {menuVisible && <div className="reader-scrim" onClick={() => { setMenuVisible(false); setPanel('none'); }} />}
-
-      {/* 顶部栏 */}
-      <div className={`reader-topbar ${menuVisible ? 'visible' : ''}`}>
-        <button className="reader-icon-btn" onClick={goBack} title="返回书架">
-          <ArrowLeft size={21} />
-        </button>
-        <div className="reader-title-box">
-          <div className="reader-book-title">{book?.title || ''}</div>
-          {progressUi.chapter && <div className="reader-chapter-sub">{progressUi.chapter}</div>}
-        </div>
-        <button className="reader-icon-btn" onClick={addBookmark} title="添加书签">
-          <BookmarkIcon size={20} />
-        </button>
-      </div>
-
-      {/* 抽屉面板：目录 / 书签 */}
-      {menuVisible && (panel === 'toc' || panel === 'bookmarks') && (
-        <div className="reader-drawer" onClick={(e) => e.stopPropagation()}>
-          <div className="drawer-tabs">
-            <button className={`drawer-tab ${panel === 'toc' ? 'active' : ''}`} onClick={() => setPanel('toc')}>
-              目录
-            </button>
-            <button className={`drawer-tab ${panel === 'bookmarks' ? 'active' : ''}`} onClick={() => setPanel('bookmarks')}>
-              书签 ({bookmarks.length})
-            </button>
-          </div>
-          <div className="drawer-body">
-            {panel === 'toc' ? (
-              toc.length > 0 ? (
-                toc.map((item, i) => (
-                  <button
-                    key={`${item.label}-${i}`}
-                    className="toc-item"
-                    style={{ paddingLeft: `${16 + (item.level || 0) * 16}px` }}
-                    onClick={() => openTocItem(item)}
-                  >
-                    <span>{item.label || '未命名章节'}</span>
-                    {typeof item.percent === 'number' && (
-                      <small>{Math.round(item.percent * 100)}%</small>
-                    )}
-                  </button>
-                ))
-              ) : (
-                <div className="panel-empty">{engineReady ? '本书暂无目录信息' : '目录生成中…'}</div>
-              )
-            ) : (
-              <>
-                <button className="toc-add-bm" onClick={addBookmark}>
-                  <BookmarkIcon size={14} /> 收藏当前位置
-                </button>
-                {bookmarks.length > 0 ? (
-                  bookmarks.map((bm) => (
-                    <div key={bm.id} className="bookmark-row">
-                      <button className="bookmark-open" onClick={() => openBookmark(bm)}>
-                        <div className="bookmark-label">{bm.label}</div>
-                        <div className="bookmark-meta">进度 {(bm.percent * 100).toFixed(1)}%</div>
-                      </button>
-                      <button className="reader-icon-btn" title="删除书签" onClick={() => removeBookmark(bm.id)}>
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <div className="panel-empty">还没有书签，点击上方按钮收藏当前阅读位置</div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
+      {/* 点击遮罩：先收起面板回主底栏，再点关闭菜单 */}
+      {menuVisible && (
+        <div
+          className="reader-scrim"
+          onClick={() => {
+            if (panel !== 'none') setPanel('none');
+            else setMenuVisible(false);
+          }}
+        />
       )}
+
+      {/* 顶部栏（58dp） */}
+      <div className={`reader-topbar ${menuVisible ? 'visible' : ''}`}>
+        <div className="reader-topbar-inner">
+          <button className="reader-icon-btn" onClick={goBack} title="返回书架" aria-label="返回书架">
+            <ArrowLeft size={22} />
+          </button>
+          <div className="reader-title-box">
+            <div className="reader-book-title">{book?.title || ''}</div>
+            {progressUi.chapter && <div className="reader-chapter-sub">{progressUi.chapter}</div>}
+          </div>
+          <button className="reader-icon-btn" onClick={addBookmark} title="添加书签" aria-label="添加书签">
+            <BookmarkPlus size={21} />
+          </button>
+        </div>
+      </div>
 
       {/* 常驻朗读控制条（菜单收起时显示） */}
       {!menuVisible && ttsState.active && (
         <ReadAloudBar
           state={ttsState}
-          engineName={
-            ttsEngines.find((e) => e.id === ttsPrefs.engineId)?.name || '系统语音'
-          }
           onTogglePlay={() => playerRef.current?.togglePlayPause()}
           onPrev={() => playerRef.current?.prev()}
           onNext={() => playerRef.current?.next()}
@@ -824,182 +769,263 @@ export default function ReaderPage() {
         />
       )}
 
-      {/* 底部菜单 */}
-      <div className={`reader-bottombar ${menuVisible ? 'visible' : ''}`} onClick={(e) => e.stopPropagation()}>
-        {panel === 'tts' ? (
+      {/* 底部主菜单（panel == None 时显示，5 键等宽） */}
+      {menuVisible && panel === 'none' && (
+        <div className="reader-bottombar visible" onClick={(e) => e.stopPropagation()}>
+          <div className="ink-bottombar-inner">
+            <div className="seek-meta-row">
+              <span className="seek-chapter">{progressUi.chapter || book?.title || ''}</span>
+              <span className="seek-page-info">{pageLabel}</span>
+            </div>
+            <div style={{ margin: '3px 0 4px', display: 'flex' }}>
+              <InkSlider
+                min={0}
+                max={100}
+                step={0.1}
+                value={draggingSlider ? sliderVal : Math.round(progressUi.percent * 1000) / 10}
+                onChange={(v) => {
+                  draggingSliderRef.current = true;
+                  setDraggingSlider(true);
+                  handleSeek(v);
+                }}
+                onCommit={(v) => {
+                  draggingSliderRef.current = false;
+                  setDraggingSlider(false);
+                  setSliderVal(v);
+                  if (sliderTimerRef.current) clearTimeout(sliderTimerRef.current);
+                  callReader('goToPercent', v / 100);
+                }}
+              />
+            </div>
+            <div className="bar-actions-row">
+              <button className="bar-action-btn" onClick={() => openPanel('toc')}>
+                <List size={21} />
+                <span>目录</span>
+              </button>
+              <button className="bar-action-btn" onClick={() => openPanel('bookmarks')}>
+                <BookmarkIcon size={20} />
+                <span>书签</span>
+              </button>
+              <button
+                className={`bar-action-btn ${ttsState.active ? 'active' : ''}`}
+                onClick={() => openPanel('tts')}
+              >
+                <Volume2 size={21} />
+                <span>朗读</span>
+              </button>
+              <button className="bar-action-btn" onClick={() => openPanel('brightness')}>
+                <Sun size={21} />
+                <span>亮度</span>
+              </button>
+              <button className="bar-action-btn" onClick={() => openPanel('settings')}>
+                <Settings size={20} />
+                <span>设置</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 目录底部面板 */}
+      {menuVisible && panel === 'toc' && (
+        <BottomPanel title="目录" onClose={closeSheet}>
+          {toc.length > 0 ? (
+            <div className="toc-list">
+              {toc.map((item, i) => (
+                <button
+                  key={`${item.label}-${i}`}
+                  className={`toc-row ${activeTocIdx === i ? 'active' : ''}`}
+                  style={{ paddingLeft: `${20 + Math.min(item.level || 0, 5) * 14}px` }}
+                  onClick={() => openTocItem(item)}
+                >
+                  <span className="toc-bar" />
+                  <span className={`toc-label ${(item.level || 0) > 0 ? 'sub' : ''}`}>{item.label || '未命名章节'}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="sheet-empty-hint">{engineReady ? '本书暂无目录信息' : '目录生成中…'}</div>
+          )}
+        </BottomPanel>
+      )}
+
+      {/* 书签底部面板 */}
+      {menuVisible && panel === 'bookmarks' && (
+        <BottomPanel title={`书签（${bookmarks.length}）`} onClose={closeSheet}>
+          <div className="bm-panel-toolbar">
+            <button className="bm-add-link" onClick={addBookmark}>
+              <BookmarkPlus size={15} /> 收藏当前位置
+            </button>
+          </div>
+          {bookmarks.length > 0 ? (
+            bookmarks.map((bm) => (
+              <div key={bm.id} className="bm-row">
+                <button className="bm-open-btn" onClick={() => openBookmark(bm)}>
+                  <div className="bm-label">{bm.label}</div>
+                  <div className="bm-meta">进度 {(bm.percent * 100).toFixed(1)}%</div>
+                </button>
+                <button className="bm-del-btn" title="删除书签" aria-label="删除书签" onClick={() => removeBookmark(bm.id)}>
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            ))
+          ) : (
+            <div className="sheet-empty-hint">还没有书签，点击上方「收藏当前位置」添加</div>
+          )}
+        </BottomPanel>
+      )}
+
+      {/* 语音朗读底部面板 */}
+      {menuVisible && panel === 'tts' && (
+        <BottomPanel title="语音朗读" onClose={closeSheet}>
           <TtsSheet
             engines={ttsEngines}
             prefs={ttsPrefs}
             state={ttsState}
-            systemVoices={systemVoices}
-            providerVoices={providerVoices}
-            loadingVoices={loadingVoices}
             onChangePrefs={handleTtsPrefsChange}
             onStartFromView={() => {
               void playerRef.current?.startFromView();
             }}
             onTogglePlay={() => playerRef.current?.togglePlayPause()}
+            onPrev={() => playerRef.current?.prev()}
+            onNext={() => playerRef.current?.next()}
             onStop={() => playerRef.current?.stop()}
-            onRefreshVoices={refreshProviderVoices}
-            onOpenEngineManager={() => setEngineModalOpen(true)}
+            onFollow={() => playerRef.current?.followCurrent()}
+            onOpenTtsSettings={() => setTtsSettingsOpen(true)}
           />
-        ) : panel === 'settings' ? (
-          <div className="settings-sheet">
-            <div className="sheet-row">
-              <span className="sheet-label">纸张</span>
-              <div className="theme-options">
-                {READER_THEMES.map((t, idx) => (
-                  <button
-                    key={t.name}
-                    className={`theme-swatch ${settings.themeIndex === idx ? 'active' : ''}`}
-                    style={{ backgroundColor: t.bg, color: t.fg, borderColor: t.accent }}
-                    onClick={() => updateSettings({ themeIndex: idx })}
-                  >
-                    {t.name}
-                    {settings.themeIndex === idx && <Check size={11} />}
-                  </button>
-                ))}
-              </div>
+        </BottomPanel>
+      )}
+
+      {/* 亮度底部面板 */}
+      {menuVisible && panel === 'brightness' && (
+        <BottomPanel title="亮度" onClose={closeSheet}>
+          <div className="brightness-panel">
+            <Sun size={19} style={{ color: theme.accent, flexShrink: 0 }} />
+            <InkSlider
+              min={0.3}
+              max={1}
+              step={0.02}
+              value={brightness}
+              onChange={changeBrightness}
+            />
+            <span className="brightness-val">{Math.round(brightness * 100)}%</span>
+          </div>
+        </BottomPanel>
+      )}
+
+      {/* 阅读设置底部面板（对齐 SettingsPanel / 截图 1） */}
+      {menuVisible && panel === 'settings' && (
+        <BottomPanel title="阅读设置" onClose={closeSheet}>
+          <div className="settings-panel">
+            <div className="swatch-row">
+              {READER_THEMES.map((t, idx) => (
+                <button
+                  key={t.name}
+                  className={`swatch-item ${settings.themeIndex === idx ? 'active' : ''}`}
+                  onClick={() => updateSettings({ themeIndex: idx })}
+                >
+                  <span
+                    className="swatch-circle"
+                    style={{
+                      backgroundColor: t.bg,
+                      border:
+                        settings.themeIndex === idx
+                          ? `2px solid ${t.accent}`
+                          : `1px solid ${alphaHex(t.muted, 0.4)}`,
+                    }}
+                  />
+                  <span className="swatch-name">{t.name}</span>
+                </button>
+              ))}
             </div>
 
-            <div className="sheet-row">
-              <span className="sheet-label">字号</span>
-              <div className="stepper">
+            <div className="stepper-row">
+              <span className="stepper-label">字号</span>
+              <div className="stepper-pill">
                 <button
                   className="stepper-btn"
+                  aria-label="减小字号"
                   onClick={() => updateSettings({ fontSize: Math.max(12, settings.fontSize - 1) })}
                 >
-                  A-
+                  −
                 </button>
                 <span className="stepper-val">{settings.fontSize}</span>
                 <button
                   className="stepper-btn"
+                  aria-label="增大字号"
                   onClick={() => updateSettings({ fontSize: Math.min(34, settings.fontSize + 1) })}
                 >
-                  A+
-                </button>
-              </div>
-              <span className="sheet-label">字体</span>
-              <div className="seg-group">
-                <button
-                  className={`seg-btn ${settings.fontFamily === 'serif' ? 'active' : ''}`}
-                  onClick={() => updateSettings({ fontFamily: 'serif' })}
-                >
-                  衬线
-                </button>
-                <button
-                  className={`seg-btn ${settings.fontFamily === 'sans' ? 'active' : ''}`}
-                  onClick={() => updateSettings({ fontFamily: 'sans' })}
-                >
-                  无衬线
+                  +
                 </button>
               </div>
             </div>
 
-            <div className="sheet-row">
-              <span className="sheet-label">行距 {settings.lineHeight.toFixed(2)}</span>
-              <input
-                type="range"
+            <div className="slider-row">
+              <span className="slider-label">行距</span>
+              <InkSlider
                 min={1.2}
                 max={2.6}
                 step={0.05}
                 value={settings.lineHeight}
-                onChange={(e) => updateSettings({ lineHeight: Number(e.target.value) })}
+                onChange={(v) => updateSettings({ lineHeight: v })}
               />
+              <span className="slider-val">{settings.lineHeight.toFixed(2)}</span>
             </div>
 
-            <div className="sheet-row">
-              <span className="sheet-label">页边距</span>
-              <div className="dual-slider">
-                <label>水平 {settings.marginH}</label>
-                <input
-                  type="range"
-                  min={8}
-                  max={60}
-                  value={settings.marginH}
-                  onChange={(e) => updateSettings({ marginH: Number(e.target.value) })}
-                />
-                <label>垂直 {settings.marginV}</label>
-                <input
-                  type="range"
-                  min={10}
-                  max={80}
-                  value={settings.marginV}
-                  onChange={(e) => updateSettings({ marginV: Number(e.target.value) })}
-                />
-              </div>
-            </div>
-
-            <div className="sheet-row">
-              <span className="sheet-label">亮度 {Math.round(brightness * 100)}%</span>
-              <input
-                type="range"
-                min={0.3}
-                max={1}
-                step={0.05}
-                value={brightness}
-                onChange={(e) => changeBrightness(Number(e.target.value))}
+            <div className="slider-row">
+              <span className="slider-label">页边距</span>
+              <InkSlider
+                min={8}
+                max={56}
+                step={1}
+                value={settings.marginH}
+                onChange={(v) => updateSettings({ marginH: Math.round(v) })}
               />
+              <span className="slider-val">{settings.marginH}</span>
             </div>
-          </div>
-        ) : (
-          <div className="seek-box">
-            <div className="seek-info">
-              <span className="seek-chapter">{progressUi.chapter || book?.title}</span>
-              <span className="seek-pct">{sliderVal.toFixed(1)}%</span>
+
+            <div className="sp-label font-label-row">字体</div>
+            <div className="font-pill-row">
+              <button
+                className={`font-pill ${settings.fontFamily === 'serif' ? 'active' : ''}`}
+                style={settings.fontFamily === 'serif' ? { fontFamily: 'var(--font-serif)' } : undefined}
+                onClick={() => updateSettings({ fontFamily: 'serif' })}
+              >
+                宋体
+              </button>
+              <button
+                className={`font-pill ${settings.fontFamily === 'sans' ? 'active' : ''}`}
+                onClick={() => updateSettings({ fontFamily: 'sans' })}
+              >
+                黑体
+              </button>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={0.1}
-              value={sliderVal}
-              onPointerDown={() => {
-                draggingSliderRef.current = true;
-                setDraggingSlider(true);
-              }}
-              onPointerUp={() => {
-                draggingSliderRef.current = false;
-                setDraggingSlider(false);
-                callReader('goToPercent', sliderVal / 100);
-              }}
-              onChange={(e) => handleSeek(Number(e.target.value))}
-            />
-            {progressUi.pages > 0 && (
-              <div className="page-indicator">
-                当前页 {progressUi.page} / {progressUi.pages}
-              </div>
-            )}
+
+            <div className="ink-divider" />
+            <button className="setting-nav-row" onClick={() => setTtsSettingsOpen(true)}>
+              <span className="setting-nav-icon">
+                <Volume2 size={21} />
+              </span>
+              <span className="setting-nav-text">
+                <div className="setting-nav-title">语音朗读</div>
+                <div className="setting-nav-sub">引擎、语速与试听</div>
+              </span>
+              <span className="setting-nav-arrow">›</span>
+            </button>
           </div>
-        )}
+        </BottomPanel>
+      )}
 
-        <div className="reader-actions-row">
-          <button className={`reader-action ${panel === 'toc' ? 'active' : ''}`} onClick={() => openPanel('toc')}>
-            <List size={20} />
-            <span>目录</span>
-          </button>
-          <button className={`reader-action ${panel === 'bookmarks' ? 'active' : ''}`} onClick={() => openPanel('bookmarks')}>
-            <BookmarkIcon size={20} />
-            <span>书签</span>
-          </button>
-          <button className={`reader-action ${panel === 'tts' || ttsState.active ? 'active' : ''}`} onClick={() => openPanel('tts')}>
-            <Volume2 size={20} />
-            <span>朗读</span>
-          </button>
-          <button className={`reader-action ${panel === 'settings' ? 'active' : ''}`} onClick={() => openPanel('settings')}>
-            <Settings2 size={20} />
-            <span>设置</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 朗读引擎管理弹窗 */}
-      {engineModalOpen && (
-        <EngineManagerModal
+      {/* 全屏语音朗读设置页（对齐 TtsSettingsScreen / 截图 6） */}
+      {ttsSettingsOpen && (
+        <TtsSettingsView
           engines={ttsEngines}
-          onSave={handleSaveEngine}
-          onDelete={handleDeleteEngine}
-          onClose={() => setEngineModalOpen(false)}
+          prefs={ttsPrefs}
+          dark={!isLightColor(theme.bg)}
+          onChangePrefs={handleTtsPrefsChange}
+          onSaveEngine={handleSaveEngine}
+          onDeleteEngine={handleDeleteEngine}
+          onClose={() => setTtsSettingsOpen(false)}
         />
       )}
 
