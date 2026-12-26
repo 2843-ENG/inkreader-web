@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { Book } from '@prisma/client';
 import { Readable } from 'stream';
 import { PrismaService } from './prisma.service';
@@ -40,6 +40,15 @@ export class BooksService {
   ) {}
 
   toDto(book: Book) {
+    // SVG 封面内容随标题/作者/版式变化，URL 带上内容哈希做缓存破坏，
+    // 避免浏览器按 max-age=3600 一直显示旧的同名封面。
+    const isSvg = Boolean(book.coverS3Key && book.coverS3Key.endsWith('.svg'));
+    const rev = isSvg
+      ? createHash('md5')
+          .update(`${book.title}|${book.author}|svg-v4`)
+          .digest('hex')
+          .slice(0, 8)
+      : '';
     return {
       id: book.id,
       title: book.title,
@@ -56,7 +65,9 @@ export class BooksService {
       finished: book.finished,
       groupId: book.groupId,
       hasCover: Boolean(book.coverS3Key),
-      coverUrl: book.coverS3Key ? `/api/books/${book.id}/cover` : null,
+      coverUrl: book.coverS3Key
+        ? `/api/books/${book.id}/cover${isSvg ? `?v=${rev}` : ''}`
+        : null,
       fileUrl: `/api/books/${book.id}/file.${book.format}`,
     };
   }
@@ -163,7 +174,7 @@ export class BooksService {
   }
 
   async update(id: string, patch: { title?: string; author?: string; groupId?: string }) {
-    await this.findEntity(id);
+    const current = await this.findEntity(id);
     if (patch.groupId !== undefined && patch.groupId !== '') {
       const g = await this.prisma.bookGroup.findUnique({ where: { id: patch.groupId } });
       patch.groupId = g ? g.id : '';
@@ -172,6 +183,22 @@ export class BooksService {
     if (patch.title !== undefined && patch.title.trim()) data.title = patch.title.trim();
     if (patch.author !== undefined) data.author = patch.author.trim();
     if (patch.groupId !== undefined) data.groupId = patch.groupId;
+
+    // 生成型 SVG 封面上印有标题与作者，编辑后同步重绘并覆盖原 S3 对象
+    const nextTitle = data.title !== undefined ? data.title : current.title;
+    const nextAuthor = data.author !== undefined ? data.author : current.author;
+    if (
+      current.coverS3Key &&
+      current.coverS3Key.endsWith('.svg') &&
+      (nextTitle !== current.title || nextAuthor !== current.author)
+    ) {
+      await this.s3.upload(
+        current.coverS3Key,
+        generateSvgCover(nextTitle, nextAuthor),
+        'image/svg+xml',
+      );
+    }
+
     const updated = await this.prisma.book.update({ where: { id }, data });
     return this.toDto(updated);
   }

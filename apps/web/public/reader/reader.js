@@ -28,7 +28,8 @@
     fg: '#2B2620',
     muted: '#9A9082',
     accent: '#8A6A4B',
-    themeIndex: 0
+    themeIndex: 0,
+    columnMode: 'auto' // 'auto' | 'single' | 'double'
   };
 
   var mode = null; // 'epub' | 'txt'
@@ -42,7 +43,9 @@
     chapter: '',
     spineIndex: -1,
     locationsReady: false,
-    rendering: false
+    rendering: false,
+    renderedSpread: false,
+    renderedGap: 0
   };
 
   var txtState = {
@@ -55,7 +58,8 @@
     chunkTitle: '',
     pages: 1,
     page: 0,
-    percent: 0
+    percent: 0,
+    step: 0 // 单次翻页横向位移：单栏 = 栏宽 W，双栏 = 跨屏步长 (W + 中缝 G)
   };
 
   var reportTimer = null;
@@ -125,8 +129,51 @@
   /** 会改变分页结果的字段；只有它们变了才需要重新排版 */
   var LAYOUT_KEYS = [
     'fontSize', 'lineHeight', 'letterSpacing', 'paraSpacing',
-    'marginH', 'marginV', 'fontFamily', 'textAlign'
+    'marginH', 'marginV', 'fontFamily', 'textAlign', 'columnMode'
   ];
+
+  /* ========================= 宽屏双栏（对开页） ========================= */
+
+  function isSpreadLayout() {
+    var cm = S.columnMode || 'auto';
+    var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    if (cm === 'double') return vw >= 560;
+    if (cm === 'auto') return vw >= 960;
+    return false;
+  }
+
+  function spreadMetrics() {
+    var vw = window.innerWidth || document.documentElement.clientWidth || 800;
+    if (!isSpreadLayout()) {
+      return { active: false, outerM: S.marginH, gutter: 0, stageM: S.marginH };
+    }
+    // 对齐参考截图：外留白约屏宽 5.5%，中缝约屏宽 7%，两栏居中排布
+    var gutter = Math.max(48, Math.round(vw * 0.07));
+    var outerM = Math.max(S.marginH * 2, Math.round(vw * 0.055));
+    if (vw - 2 * outerM - gutter < 320) {
+      outerM = Math.max(20, Math.floor(vw * 0.035));
+      gutter = Math.max(32, Math.floor((vw - 2 * outerM - 320) / 2));
+    }
+    // epub.js 的 body 在双栏时会左右各加 gutter/2 内边距，stage 左右相应内收
+    return {
+      active: true,
+      outerM: outerM,
+      gutter: gutter,
+      stageM: Math.max(0, outerM - gutter / 2)
+    };
+  }
+
+  function applyLayoutVars(sm) {
+    sm = sm || spreadMetrics();
+    var root = document.documentElement;
+    root.style.setProperty('--epub-pad-h', (sm.active ? sm.stageM : S.marginH) + 'px');
+    root.style.setProperty('--txt-pad-h', (sm.active ? sm.outerM : S.marginH) + 'px');
+  }
+
+  function currentSpreadGap() {
+    var sm = spreadMetrics();
+    return sm.active ? sm.gutter : -1;
+  }
 
   function layoutChanged(before, after) {
     for (var i = 0; i < LAYOUT_KEYS.length; i++) {
@@ -156,6 +203,7 @@
     for (var pk in S) {
       if (Object.prototype.hasOwnProperty.call(S, pk)) prev[pk] = S[pk];
     }
+    var prevSpread = isSpreadLayout();
     if (patch && typeof patch === 'object') {
       for (var k in patch) {
         if (Object.prototype.hasOwnProperty.call(patch, k) &&
@@ -164,7 +212,9 @@
         }
       }
     }
-    var relayout = layoutChanged(prev, S);
+    var sm = spreadMetrics();
+    applyLayoutVars(sm);
+    var relayout = layoutChanged(prev, S) || prevSpread !== sm.active;
     var root = document.documentElement;
     root.style.setProperty('--bg', S.bg);
     root.style.setProperty('--fg', S.fg);
@@ -179,7 +229,17 @@
     root.style.setProperty('--safe-top', (S.safeTop || 0) + 'px');
     root.style.setProperty('--safe-bottom', (S.safeBottom || 0) + 'px');
 
-    if (mode === 'epub') applyEpubStyle();
+    if (mode === 'epub') {
+      applyEpubStyle();
+      if (epubState.rendition &&
+          (sm.active !== epubState.renderedSpread || currentSpreadGap() !== epubState.renderedGap)) {
+        rebuildEpubForLayout();
+      } else if (relayout && epubState.rendition) {
+        try {
+          epubState.rendition.resize(elEpub.clientWidth, elEpub.clientHeight);
+        } catch (e) { /* ignore */ }
+      }
+    }
     if (mode === 'txt' && relayout) {
       // 只换颜色时不要重排：重排会让当前页重新定位，看起来就像「自己往回翻页」
       var keep = currentCharInChunk();
@@ -204,6 +264,12 @@
 
   function buildEpubCss() {
     var lh = S.lineHeight;
+    var sm = spreadMetrics();
+    // 双栏时 body 左右各留 gutter/2 内边距，保证内容宽 = l - gutter、跨屏步长 = l（与 layout.delta 一致）；
+    // 单栏保持原来的 padding: 0，不改变既有排版。
+    var padRule = sm.active
+      ? '  padding: 0 ' + (sm.gutter / 2) + 'px !important;'
+      : '  padding: 0 !important;';
     return [
       'html { background: ' + S.bg + ' !important; }',
       'body {',
@@ -213,7 +279,7 @@
       '  font-size: ' + S.fontSize + 'px !important;',
       '  line-height: ' + lh + ' !important;',
       '  margin: 0 !important;',
-      '  padding: 0 !important;',
+      padRule,
       '  text-align: ' + S.textAlign + ' !important;',
       '  letter-spacing: ' + S.letterSpacing + 'em !important;',
       '}',
@@ -348,16 +414,27 @@
 
   function buildRendition() {
     var book = epubState.book;
-    var r = book.renderTo(elEpub, {
+    var sm = spreadMetrics();
+    var opts = {
       width: '100%',
       height: '100%',
       flow: 'paginated',
-      spread: 'none',
+      spread: sm.active ? 'auto' : 'none',
       allowScriptedContent: false,
       manager: 'default'
-    });
+    };
+    // 双栏时显式传入中缝宽度，并关闭 epub.js 的 800px 阈值（是否双栏由 spreadMetrics 决定）；
+    // 单栏不传 gap，保持原有版式不变。
+    if (sm.active) {
+      opts.minSpreadWidth = 1;
+      opts.gap = sm.gutter;
+    }
+    var r = book.renderTo(elEpub, opts);
+    epubState.renderedSpread = sm.active;
+    epubState.renderedGap = sm.active ? sm.gutter : -1;
 
     r.hooks.content.register(function (contents) {
+      if (epubState.rendition && epubState.rendition !== r) return;
       var doc = contents.document;
       if (!doc) return;
       if (epubDocs.indexOf(doc) < 0) epubDocs.push(doc);
@@ -365,6 +442,7 @@
     });
 
     r.on('relocated', function (loc) {
+      if (epubState.rendition !== r) return;
       if (!loc || !loc.start) return;
       epubState.cfi = loc.start.cfi;
       if (typeof loc.start.index === 'number') {
@@ -388,6 +466,7 @@
     });
 
     r.on('rendered', function () {
+      if (epubState.rendition !== r) return;
       applyEpubStyle();
     });
 
@@ -402,6 +481,31 @@
     epubState.rendition = r;
     applyEpubStyle();
     return Promise.resolve(r);
+  }
+
+  /** 单双栏切换或跨断点缩放时重建 rendition，并保持当前阅读位置（CFI）不丢失。 */
+  var epubRebuilding = false;
+  function rebuildEpubForLayout() {
+    if (epubRebuilding || mode !== 'epub' || !epubState.book) return;
+    var cfi = epubState.cfi;
+    var r = epubState.rendition;
+    epubRebuilding = true;
+    if (r) {
+      try { r.destroy(); } catch (e) { /* ignore */ }
+    }
+    epubState.rendition = null;
+    epubDocs = [];
+    elEpub.innerHTML = '';
+    buildRendition().then(function (nr) {
+      return nr.display(cfi || undefined).catch(function () {
+        return nr.display();
+      });
+    }).then(function () {
+      epubRebuilding = false;
+      reportProgress(true);
+    }).catch(function () {
+      epubRebuilding = false;
+    });
   }
 
   function flattenToc(items, level) {
@@ -545,17 +649,41 @@
       return;
     }
     layoutTxt.retry = 0;
-    elFlow.style.columnWidth = w + 'px';
+    var sm = spreadMetrics();
     elFlow.style.width = w + 'px';
+    if (sm.active) {
+      // 每屏（每个跨屏对开页）2 栏：列起点间距 colStep = (W + G) / 2，跨屏步长 = 2 * colStep = W + G
+      elFlow.style.columnCount = '2';
+      elFlow.style.columnWidth = 'auto';
+      elFlow.style.columnGap = sm.gutter + 'px';
+      txtState.step = w + sm.gutter;
+    } else {
+      elFlow.style.columnCount = 'auto';
+      elFlow.style.columnWidth = w + 'px';
+      elFlow.style.columnGap = '0px';
+      txtState.step = w;
+    }
     elFlow.classList.add('no-anim');
     // 强制重排
     void elFlow.offsetHeight;
 
     var sw = elFlow.scrollWidth;
-    txtState.pages = Math.max(1, Math.round(sw / w));
+    var pages;
+    if (sm.active) {
+      var colW = (w - sm.gutter) / 2;
+      var nCols = Math.max(1, Math.round((sw - colW) / ((w + sm.gutter) / 2)) + 1);
+      pages = Math.max(1, Math.ceil(nCols / 2));
+    } else {
+      pages = Math.max(1, Math.round(sw / w));
+    }
+    // 用最后一个字符实际所在页兜底校验总页数，避免边缘栏取整误差
+    var lastOff = Math.max(0, txtState.chunkLen - 1);
+    pages = Math.max(pages, findPageOfChar(lastOff) + 1);
+
+    txtState.pages = pages;
     var page = findPageOfChar(charInChunk || 0);
     txtState.page = clamp(page, 0, txtState.pages - 1);
-    elFlow.style.transform = 'translateX(' + (-txtState.page * w) + 'px)';
+    elFlow.style.transform = 'translateX(' + (-txtState.page * txtState.step) + 'px)';
     requestAnimationFrame(function () {
       elFlow.classList.remove('no-anim');
     });
@@ -566,6 +694,7 @@
   function findPageOfChar(offset) {
     var w = elClip.clientWidth;
     if (w <= 0) return 0;
+    var step = txtState.step || w;
     var ps = elFlow.querySelectorAll('p');
     var flowRect = elFlow.getBoundingClientRect();
     for (var i = 0; i < ps.length; i++) {
@@ -576,7 +705,7 @@
         var local = clamp(offset - base, 0, len);
         var node = p.firstChild;
         if (!node) {
-          return Math.max(0, Math.floor((p.getBoundingClientRect().left - flowRect.left + 2) / w));
+          return Math.max(0, Math.floor((p.getBoundingClientRect().left - flowRect.left + 2) / step));
         }
         try {
           var range = document.createRange();
@@ -584,7 +713,7 @@
           range.setEnd(node, Math.min(local + 1, (node.nodeValue || '').length));
           var rect = range.getBoundingClientRect();
           var left = rect.left - flowRect.left;
-          return Math.max(0, Math.floor((left + 2) / w));
+          return Math.max(0, Math.floor((left + 2) / step));
         } catch (e) {
           return 0;
         }
@@ -795,7 +924,7 @@
   }
 
   function slideTo(page) {
-    var w = elClip.clientWidth;
+    var w = txtState.step || elClip.clientWidth;
     elFlow.style.transform = 'translateX(' + (-page * w) + 'px)';
     notifyViewChanged();
   }
@@ -1571,13 +1700,19 @@
   /* ========================= 生命周期 ========================= */
 
   function onResize() {
+    var prevSpread = isSpreadLayout();
+    applyLayoutVars();
     if (mode === 'txt') {
       var keep = currentCharInChunk();
       layoutTxt(keep);
     } else if (mode === 'epub' && epubState.rendition) {
-      try {
-        epubState.rendition.resize(elEpub.clientWidth, elEpub.clientHeight);
-      } catch (e) { /* ignore */ }
+      if (prevSpread !== epubState.renderedSpread || currentSpreadGap() !== epubState.renderedGap) {
+        rebuildEpubForLayout();
+      } else {
+        try {
+          epubState.rendition.resize(elEpub.clientWidth, elEpub.clientHeight);
+        } catch (e) { /* ignore */ }
+      }
     }
   }
 

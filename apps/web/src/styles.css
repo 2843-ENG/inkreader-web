@@ -766,15 +766,6 @@ input[type='radio'] {
   object-fit: cover;
   display: block;
 }
-.book-cover-gradient {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 16px;
-  background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.42));
-  pointer-events: none;
-}
 .book-cover-bar {
   position: absolute;
   left: 0;
@@ -968,6 +959,7 @@ input[type='radio'] {
   position: fixed;
   inset: 0;
   overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
   --bar-bg: #fbf8f3;
   --bar-fg: #2b2620;
   --bar-muted: #9a9082;
@@ -1023,6 +1015,7 @@ input[type='radio'] {
   top: 0;
   left: 0;
   right: 0;
+  padding-top: env(safe-area-inset-top, 0px);
   z-index: 30;
   background: var(--bar-bg);
   color: var(--bar-fg);
@@ -1081,6 +1074,7 @@ input[type='radio'] {
   bottom: 0;
   left: 0;
   right: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   z-index: 30;
   background: var(--bar-bg);
   color: var(--bar-fg);
@@ -1423,6 +1417,12 @@ input[type='radio'] {
   border-color: var(--bar-accent);
   color: var(--bar-accent);
 }
+.column-mode-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--bar-muted);
+}
 
 .ink-divider {
   height: 1px;
@@ -1458,6 +1458,17 @@ input[type='radio'] {
 .setting-nav-arrow {
   font-size: 20px;
   color: var(--bar-muted);
+}
+.setting-immersive-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0 2px;
+  cursor: pointer;
+}
+.setting-immersive-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .brightness-panel {

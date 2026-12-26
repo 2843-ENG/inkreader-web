@@ -4,6 +4,8 @@ import {
   Controller,
   ExecutionContext,
   Get,
+  HttpException,
+  HttpStatus,
   Injectable,
   Post,
   Req,
@@ -14,6 +16,13 @@ import {
 import { Reflector } from '@nestjs/core';
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
+import { BooksController } from './books.controller';
+import { GroupsController, SettingsController } from './misc-controllers';
+
+// 登录失败限流：每 IP 60 秒内最多允许 5 次失败，超过返回 429
+const LOGIN_WINDOW_MS = 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
+const loginFailures = new Map<string, number[]>();
 
 const COOKIE_NAME = 'ink_session';
 const MAX_AGE_SEC = 30 * 24 * 3600; // 30 days
@@ -79,17 +88,41 @@ export class AuthGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
-    // Non-API static routes are public (frontend handles login redirect)
-    const fullPath = (req.originalUrl || req.url || '').split('?')[0];
-    if (!fullPath.startsWith('/api')) return true;
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
     if (isPublic) return true;
+
+    // 1) 命中业务/认证控制器方法但未标 @Public：无论 URL 大小写或前缀如何，一律要求登录
+    const isProtectedHandler = PROTECTED_CONTROLLERS.includes(context.getClass());
+    // 2) URL 路径兜底：忽略大小写匹配 /api 前缀
+    const fullPath = (req.originalUrl || req.url || '').split('?')[0].toLowerCase();
+    const isApiPath = fullPath.startsWith('/api');
+    if (!isProtectedHandler && !isApiPath) return true; // 纯静态资源 / SPA 前端路由
+
     const cookies = parseCookies(req.headers.cookie);
     if (verifyToken(cookies[COOKIE_NAME])) return true;
     throw new UnauthorizedException('未登录或会话已过期');
+  }
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfp = req.headers['x-forwarded-proto'];
+  const proto = (Array.isArray(xfp) ? xfp[0] : xfp || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || (req as any).secure === true || req.protocol === 'https';
+}
+
+function clientIp(req: Request): string {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function pruneLoginFailures(now: number): void {
+  if (loginFailures.size < 2000) return;
+  for (const [ip, arr] of loginFailures) {
+    const alive = arr.filter((t) => now - t < LOGIN_WINDOW_MS);
+    if (alive.length) loginFailures.set(ip, alive);
+    else loginFailures.delete(ip);
   }
 }
 
@@ -104,22 +137,49 @@ export class AuthController {
 
   @Public()
   @Post('login')
-  login(@Body() body: { password?: string }, @Res({ passthrough: true }) res: Response) {
+  login(
+    @Body() body: { password?: string },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const now = Date.now();
+    pruneLoginFailures(now);
+    const ip = clientIp(req);
+    const recent = (loginFailures.get(ip) || []).filter((t) => now - t < LOGIN_WINDOW_MS);
+    if (recent.length >= LOGIN_MAX_FAILURES) {
+      const retryAfter = Math.max(1, Math.ceil((recent[0] + LOGIN_WINDOW_MS - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfter));
+      throw new HttpException('登录失败次数过多，请稍后再试', HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     if (!body || typeof body.password !== 'string' || !safeEqual(body.password, appPassword())) {
+      recent.push(now);
+      loginFailures.set(ip, recent);
       throw new UnauthorizedException('密码错误');
     }
+
+    loginFailures.delete(ip);
     res.cookie(COOKIE_NAME, createToken(), {
       httpOnly: true,
       sameSite: 'lax',
+      secure: isHttpsRequest(req),
       path: '/',
       maxAge: MAX_AGE_SEC * 1000,
     });
     return { ok: true };
   }
 
+  @Public()
   @Post('logout')
-  logout(@Res({ passthrough: true }) res: Response) {
-    res.clearCookie(COOKIE_NAME, { path: '/' });
+  logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    res.clearCookie(COOKIE_NAME, { path: '/', secure: isHttpsRequest(req), sameSite: 'lax' });
     return { ok: true };
   }
 }
+
+const PROTECTED_CONTROLLERS: any[] = [
+  AuthController,
+  BooksController,
+  GroupsController,
+  SettingsController,
+];

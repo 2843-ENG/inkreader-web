@@ -108,10 +108,68 @@
   });
 
   // 桌面端鼠标点击翻页（reader.js 原生只处理了触摸事件）
-  function bindMouse() {
+  // 手机端一次点按：reader.js 在 touchend 中已处理并派发 onTap，而菜单弹出后会立刻出现遮罩，
+  // 浏览器随后合成的鼠标 click 可能落到 iframe 内的点击层，也可能直接落到新出现的遮罩上。
+  // 因此这里从源头拦截：对判定为「点按」的 touchend 调用 preventDefault() 阻止合成 click；
+  // 并保留 click 侧的兜底过滤，双保险。
+  var lastTouchTime = 0;
+  var touchStartX = 0;
+  var touchStartY = 0;
+  var touchStartAt = 0;
+  var touchSwiping = false;
+  var touchMulti = false;
+
+  window.addEventListener('touchstart', function (e) {
+    lastTouchTime = Date.now();
+    if (e.touches.length !== 1) {
+      touchMulti = true;
+      return;
+    }
+    touchMulti = false;
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+    touchStartAt = Date.now();
+    touchSwiping = false;
+  }, { capture: true, passive: true });
+
+  window.addEventListener('touchmove', function (e) {
+    lastTouchTime = Date.now();
+    if (e.touches.length !== 1) return;
+    var dx = e.touches[0].clientX - touchStartX;
+    var dy = e.touches[0].clientY - touchStartY;
+    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) touchSwiping = true;
+  }, { capture: true, passive: true });
+
+  window.addEventListener('touchend', function () {
+    lastTouchTime = Date.now();
+  }, { capture: true, passive: true });
+
+  window.addEventListener('touchcancel', function () {
+    lastTouchTime = Date.now();
+    touchMulti = true;
+  }, { capture: true, passive: true });
+
+  function bindTouchAndMouse() {
     var layer = document.getElementById('tap-layer');
     if (!layer) return;
+
+    // 非 passive 监听：判定为有效点按时取消默认行为，彻底阻止浏览器合成 click
+    layer.addEventListener('touchend', function (e) {
+      if (touchMulti || e.touches.length > 0) return;
+      var t = e.changedTouches[0];
+      if (!t) return;
+      var dx = Math.abs(t.clientX - touchStartX);
+      var dy = Math.abs(t.clientY - touchStartY);
+      var dt = Date.now() - touchStartAt;
+      if (touchSwiping || dx > 12 || dy > 12 || dt > 600) return;
+      e.preventDefault();
+    }, { passive: false });
+
     layer.addEventListener('click', function (e) {
+      var now = Date.now();
+      // 近期发生过触摸的 click 属于触摸合成事件，已由 touchend 处理，直接忽略
+      if (now - lastTouchTime < 700) return;
+      if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
       var t = e.target;
       while (t && t !== layer && !(t.getAttribute && t.getAttribute('data-zone'))) {
         t = t.parentElement;
@@ -133,11 +191,11 @@
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
-      bindMouse();
+      bindTouchAndMouse();
       // reader.js 在同帧 DOMContentLoaded 里已先执行 init() 并触发 onEngineReady
     });
   } else {
-    bindMouse();
+    bindTouchAndMouse();
   }
 
   // 如果 bridge 在 DOMContentLoaded 之后加载，手动确认一次引擎状态

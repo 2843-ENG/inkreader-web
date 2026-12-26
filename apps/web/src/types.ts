@@ -51,6 +51,7 @@ export interface ReaderSettings {
   fontFamily: 'serif' | 'sans' | string;
   textAlign: string;
   themeIndex: number;
+  columnMode: 'auto' | 'single' | 'double';
 }
 
 export interface ReaderTheme {
@@ -79,6 +80,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontFamily: 'serif',
   textAlign: 'justify',
   themeIndex: 0,
+  columnMode: 'auto',
 };
 
 export interface TocItem {

@@ -435,13 +435,10 @@ export default function LibraryPage() {
                     </div>
                   )}
                   {book.progressPercent > 0.001 && (
-                    <>
-                      <div className="book-cover-gradient" />
-                      <div
-                        className="book-cover-bar"
-                        style={{ width: `${Math.min(100, Math.max(3, book.progressPercent * 100))}%` }}
-                      />
-                    </>
+                    <div
+                      className="book-cover-bar"
+                      style={{ width: `${Math.min(100, Math.max(3, book.progressPercent * 100))}%` }}
+                    />
                   )}
                   {book.finished && <span className="book-finished-tag">读完</span>}
                 </div>

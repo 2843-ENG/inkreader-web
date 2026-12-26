@@ -62,6 +62,7 @@ const DEFAULT_READER_SETTINGS = {
   fontFamily: 'serif',
   textAlign: 'justify',
   themeIndex: 0,
+  columnMode: 'auto',
 };
 
 export const READER_THEMES = [
@@ -100,6 +101,8 @@ export class SettingsController {
     next.themeIndex = Math.min(4, Math.max(0, Number(next.themeIndex) || 0));
     next.fontFamily = next.fontFamily === 'sans' ? 'sans' : 'serif';
     next.textAlign = next.textAlign === 'left' ? 'left' : 'justify';
+    next.columnMode =
+      next.columnMode === 'double' || next.columnMode === 'single' ? next.columnMode : 'auto';
 
     await this.prisma.setting.upsert({
       where: { key: 'reader' },

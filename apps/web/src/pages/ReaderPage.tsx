@@ -5,6 +5,8 @@ import {
   Bookmark as BookmarkIcon,
   BookmarkPlus,
   List,
+  Maximize,
+  Minimize,
   Settings,
   Sun,
   Trash2,
@@ -21,7 +23,7 @@ import {
   TocItem,
   TxtPayload,
 } from '../types';
-import { BottomPanel, InkSlider, alphaHex, isLightColor, paperSurface } from '../components/ink-ui';
+import { BottomPanel, InkSlider, InkSwitch, alphaHex, isLightColor, paperSurface } from '../components/ink-ui';
 import {
   ChapterLoadResult,
   ReadAloudPlayer,
@@ -36,7 +38,6 @@ import {
   TtsEngine,
 } from '../tts/types';
 import { TtsSheet } from '../tts/TtsSheet';
-import { ReadAloudBar } from '../tts/ReadAloudBar';
 import { TtsSettingsView } from '../tts/TtsSettingsView';
 
 type Panel = 'none' | 'toc' | 'bookmarks' | 'settings' | 'brightness' | 'tts';
@@ -587,6 +588,87 @@ export default function ReaderPage() {
     });
   }, []);
 
+  // 记录菜单弹出时刻，避免刚打开菜单时被伴随本次手势派发的残余 click（落在遮罩上）立刻关掉
+  const menuOpenedAtRef = useRef(0);
+  useEffect(() => {
+    if (menuVisible) menuOpenedAtRef.current = Date.now();
+  }, [menuVisible]);
+
+  /* ================= 沉浸阅读（浏览器全屏） ================= */
+  const [immersive, setImmersive] = useState(false);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as any;
+      const active = !!(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setImmersive(active);
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
+
+  // 离开阅读页时自动退出全屏，避免书架仍处于全屏状态
+  useEffect(() => {
+    return () => {
+      const doc = document as any;
+      const active = doc.fullscreenElement || doc.webkitFullscreenElement;
+      if (active) {
+        const exit = doc.exitFullscreen || doc.webkitExitFullscreen || doc.webkitCancelFullScreen;
+        if (exit) {
+          try {
+            const p = exit.call(doc);
+            if (p && typeof p.catch === 'function') p.catch(() => undefined);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+  }, []);
+
+  const toggleImmersive = async () => {
+    const doc = document as any;
+    const root = document.documentElement as any;
+    const active = doc.fullscreenElement || doc.webkitFullscreenElement;
+
+    // 立即收起控制菜单，呈现纯净阅读画面
+    setMenuVisible(false);
+    setPanel('none');
+
+    try {
+      if (active) {
+        const exit = doc.exitFullscreen || doc.webkitExitFullscreen || doc.webkitCancelFullScreen;
+        if (exit) {
+          const r = exit.call(doc);
+          if (r && typeof r.then === 'function') await r;
+        }
+        return;
+      }
+
+      if (root.requestFullscreen) {
+        try {
+          await root.requestFullscreen({ navigationUI: 'hide' });
+        } catch (err: any) {
+          // 部分浏览器不接受 options 参数，或拒绝 navigationUI: 'hide'
+          if (err && err.name === 'TypeError') await root.requestFullscreen();
+          else throw err;
+        }
+      } else if (root.webkitRequestFullscreen) {
+        root.webkitRequestFullscreen();
+      } else if (root.webkitRequestFullScreen) {
+        root.webkitRequestFullScreen();
+      } else {
+        showToast('当前浏览器不支持网页全屏，可用浏览器菜单的全屏或“添加到主屏幕”');
+      }
+    } catch {
+      showToast('进入全屏失败，请检查浏览器全屏权限或改用浏览器自带全屏');
+    }
+  };
+
   const openPanel = (next: Panel) => {
     setMenuVisible(true);
     setPanel((p) => (p === next ? 'none' : next));
@@ -674,6 +756,40 @@ export default function ReaderPage() {
   const barBg = paperSurface(theme.bg);
   const barLight = isLightColor(barBg);
 
+  // 状态栏（通知栏）颜色与当前纸张主题无缝衔接，并防止深色模式下浏览器把顶栏染黑
+  useEffect(() => {
+    const upsertMeta = (name: string, content: string) => {
+      let el = document.querySelector(`meta[name="${name}"]`) as HTMLMetaElement | null;
+      if (!el) {
+        el = document.createElement('meta');
+        el.name = name;
+        document.head.appendChild(el);
+      }
+      el.content = content;
+    };
+    upsertMeta('theme-color', theme.bg);
+    upsertMeta('color-scheme', barLight ? 'light' : 'dark');
+    upsertMeta('apple-mobile-web-app-status-bar-style', barLight ? 'default' : 'black-translucent');
+
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    document.documentElement.style.backgroundColor = theme.bg;
+    document.body.style.backgroundColor = theme.bg;
+    return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
+    };
+  }, [theme.bg, barLight]);
+
+  useEffect(() => {
+    return () => {
+      const m = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
+      if (m) m.content = '#F7F3EC';
+      const cs = document.querySelector('meta[name="color-scheme"]') as HTMLMetaElement | null;
+      if (cs) cs.content = 'light';
+    };
+  }, []);
+
   const containerStyle = {
     backgroundColor: theme.bg,
     color: theme.fg,
@@ -734,6 +850,7 @@ export default function ReaderPage() {
         <div
           className="reader-scrim"
           onClick={() => {
+            if (Date.now() - menuOpenedAtRef.current < 300) return;
             if (panel !== 'none') setPanel('none');
             else setMenuVisible(false);
           }}
@@ -783,20 +900,7 @@ export default function ReaderPage() {
         </div>
       )}
 
-      {/* 常驻朗读控制条（菜单收起时显示） */}
-      {!menuVisible && ttsState.active && (
-        <ReadAloudBar
-          state={ttsState}
-          onTogglePlay={() => playerRef.current?.togglePlayPause()}
-          onPrev={() => playerRef.current?.prev()}
-          onNext={() => playerRef.current?.next()}
-          onStop={() => playerRef.current?.stop()}
-          onFollow={() => playerRef.current?.followCurrent()}
-          onOpenPanel={() => openPanel('tts')}
-        />
-      )}
-
-      {/* 底部主菜单（panel == None 时显示，5 键等宽） */}
+      {/* 底部主菜单（panel == None 时显示） */}
       {menuVisible && panel === 'none' && (
         <div className="reader-bottombar visible" onClick={(e) => e.stopPropagation()}>
           <div className="ink-bottombar-inner">
@@ -1028,17 +1132,46 @@ export default function ReaderPage() {
               </button>
             </div>
 
+            <div className="sp-label font-label-row">分栏模式</div>
+            <div className="font-pill-row">
+              <button
+                className={`font-pill ${(settings.columnMode || 'auto') === 'auto' ? 'active' : ''}`}
+                onClick={() => updateSettings({ columnMode: 'auto' })}
+              >
+                自动
+              </button>
+              <button
+                className={`font-pill ${settings.columnMode === 'single' ? 'active' : ''}`}
+                onClick={() => updateSettings({ columnMode: 'single' })}
+              >
+                单栏
+              </button>
+              <button
+                className={`font-pill ${settings.columnMode === 'double' ? 'active' : ''}`}
+                onClick={() => updateSettings({ columnMode: 'double' })}
+              >
+                双栏
+              </button>
+            </div>
+            <div className="column-mode-hint">
+              自动模式下屏宽 ≥ 960px 时两栏对开显示（平板横屏、电脑宽屏适用）
+            </div>
+
             <div className="ink-divider" />
-            <button className="setting-nav-row" onClick={() => setTtsSettingsOpen(true)}>
+            <div className="setting-immersive-row" onClick={() => void toggleImmersive()}>
               <span className="setting-nav-icon">
-                <Volume2 size={21} />
+                {immersive ? <Minimize size={21} /> : <Maximize size={21} />}
               </span>
-              <span className="setting-nav-text">
-                <div className="setting-nav-title">语音朗读</div>
-                <div className="setting-nav-sub">引擎、语速与试听</div>
-              </span>
-              <span className="setting-nav-arrow">›</span>
-            </button>
+              <div className="setting-immersive-text">
+                <div className="setting-nav-title">沉浸阅读</div>
+                <div className="setting-nav-sub">浏览器全屏显示，隐藏地址栏与系统栏</div>
+              </div>
+              <InkSwitch
+                checked={immersive}
+                onChange={() => void toggleImmersive()}
+                label="沉浸阅读"
+              />
+            </div>
           </div>
         </BottomPanel>
       )}
@@ -1074,6 +1207,7 @@ function buildStylePayload(s: ReaderSettings) {
     fontFamily: s.fontFamily === 'sans' ? 'sans' : 'serif',
     textAlign: s.textAlign || 'justify',
     themeIndex: s.themeIndex,
+    columnMode: s.columnMode || 'auto',
     bg: t.bg,
     fg: t.fg,
     muted: t.muted,
