@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { Book } from '@prisma/client';
@@ -32,12 +33,35 @@ function safeName(name: string): string {
 }
 
 @Injectable()
-export class BooksService {
+export class BooksService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private s3: S3Service,
     private txtStore: TxtStore,
   ) {}
+
+  async onModuleInit() {
+    // 服务启动时用当前版式重绘一次存量生成型 SVG 封面，自动修复旧封面的排版问题
+    try {
+      const books = await this.prisma.book.findMany({
+        select: { title: true, author: true, coverS3Key: true },
+      });
+      for (const b of books) {
+        if (!b.coverS3Key || !b.coverS3Key.endsWith('.svg')) continue;
+        try {
+          await this.s3.upload(
+            b.coverS3Key,
+            generateSvgCover(b.title, b.author),
+            'image/svg+xml',
+          );
+        } catch {
+          // 单张封面重绘失败不影响启动与其余书籍
+        }
+      }
+    } catch {
+      // 启动阶段 DB 暂不可达时跳过，不影响服务启动
+    }
+  }
 
   toDto(book: Book) {
     // SVG 封面内容随标题/作者/版式变化，URL 带上内容哈希做缓存破坏，
